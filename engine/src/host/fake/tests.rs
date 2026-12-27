@@ -1,7 +1,12 @@
 //! FakeHost plays what the Workflow tests ask of it, with Host's own steps running on its git.
 
 use super::*;
-use crate::host::{git_status, GhError, PullRequest, PushError, UpstreamMerge};
+use crate::host::{git_status, GhError, PullRequest, PushError, UpstreamMerge, PUSH_SCANS};
+
+/// What host's origin has, at the URLs it has now.
+fn published(host: &FakeHost) -> Published {
+    host.published("/proj", "HEAD", &host.origin_urls("/proj").unwrap().unwrap()).unwrap()
+}
 
 fn proj(name: &str) -> String {
     format!("/proj/{name}")
@@ -50,13 +55,20 @@ fn host_s_fetch_and_fast_forward_run_on_its_git() {
     host.state().upstream = Some("def456".into());
     host.fast_forward("/proj", "main").unwrap();
     assert_eq!(host.git_head("/proj").unwrap().as_deref(), Some("def456"));
-    assert_eq!(host.state().git_calls[0], ["fetch", "--quiet", "origin", "main"]);
+    assert_eq!(
+        host.state().git_calls[0],
+        ["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"]
+    );
     host.state().diverged = true;
     let e = host.fast_forward("/proj", "main").unwrap_err();
     assert!(e.0.starts_with("main has diverged from origin/main; reconcile it first."), "{e}");
     host.state().fetch_error = Some("fatal: offline".into());
     let e = host.fetch("/proj", "main").unwrap_err();
-    assert_eq!(e.0, "could not fetch main from origin: git -C /proj fetch --quiet origin main failed: fatal: offline");
+    assert_eq!(
+        e.0,
+        "could not fetch main from origin: git -C /proj fetch --quiet --no-tags origin \
+         +refs/heads/main:refs/remotes/origin/main failed: fatal: offline"
+    );
 }
 
 #[test]
@@ -67,8 +79,9 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
         s.upstream = Some("def456".into());
         s.conflicts = vec!["app.py".into()];
     }
+    let upstream = host.fetch("/proj", "main").unwrap();
     assert_eq!(
-        host.merge_upstream("/proj", "origin/main").unwrap(),
+        host.merge_upstream("/proj", "main", &upstream).unwrap(),
         UpstreamMerge { conflicts: vec!["app.py".into()], merged: None }
     );
     let s = host.state();
@@ -76,11 +89,14 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
     drop(s);
     host.state().conflicts.clear();
     assert_eq!(
-        host.merge_upstream("/proj", "origin/main").unwrap(),
+        host.merge_upstream("/proj", "main", &upstream).unwrap(),
         UpstreamMerge { conflicts: vec![], merged: Some("def456".into()) }
     );
     assert_eq!(host.git_head("/proj").unwrap().as_deref(), Some("merge-def456"));
-    assert_eq!(host.merge_upstream("/proj", "origin/main").unwrap(), UpstreamMerge { conflicts: vec![], merged: None });
+    assert_eq!(
+        host.merge_upstream("/proj", "main", &upstream).unwrap(),
+        UpstreamMerge { conflicts: vec![], merged: None }
+    );
     host.state().merge_head = true;
     assert!(host.abort_merge("/proj").unwrap());
 }
@@ -89,11 +105,12 @@ fn a_conflicting_merge_is_aborted_on_the_fake_too() {
 fn pushes_scan_first_and_land_on_its_origin() {
     let host = FakeHost::default();
     host.state().branches.insert("orchestrator/x".to_string(), "c1".to_string());
-    host.push_branch("/proj", "/proj", "orchestrator/x", "abc123", "/r/leaks.json").unwrap();
+    let published = published(&host);
+    host.push_branch("/proj", "/proj", "orchestrator/x", "abc123", "/r/leaks.json", &published).unwrap();
     let scan = Scan {
         commit: "c1".into(),
         base: "abc123".into(),
-        scanned: Scanned::Unpublished,
+        published: Some(published.clone()),
         report_path: "/r/leaks.json".into(),
     };
     assert_eq!(host.state().scans, [scan]);
@@ -106,15 +123,16 @@ fn pushes_scan_first_and_land_on_its_origin() {
         fingerprint: "c0ffee:limiter.py:github-pat:3".into(),
     }];
     host.state().branches.insert("b".to_string(), "c2".to_string());
-    let Err(PushError::Leaks(found)) = host.push_branch("/proj", "/proj", "b", "abc123", "/r/leaks.json") else {
+    let Err(PushError::Leaks(found)) = host.push_branch("/proj", "/proj", "b", "abc123", "/r/leaks.json", &published)
+    else {
         panic!("no leak")
     };
     assert_eq!(found.leaks[0].commit, "c2");
     assert!(host.read("/r/leaks.json").unwrap().unwrap().contains(FAKE_TOKEN));
     assert!(host.remote_branch_commit("/proj", "b").unwrap().is_none());
-    host.check_gitleaks(Scanned::Unpublished).unwrap();
+    host.check_gitleaks(PUSH_SCANS).unwrap();
     host.state().gitleaks_missing = true;
-    assert!(host.check_gitleaks(Scanned::Unpublished).unwrap_err().0.contains("install gitleaks"));
+    assert!(host.check_gitleaks(PUSH_SCANS).unwrap_err().0.contains("install gitleaks"));
 }
 
 #[test]
@@ -151,10 +169,10 @@ fn worktrees_see_their_own_branch_and_changes() {
     host.add_worktree("/proj", &wt, "abc123").unwrap();
     assert!(host.is_worktree("/proj", &wt).unwrap());
     let branches = host.checked_out_branches("/proj").unwrap();
-    assert_eq!(branches.iter().collect::<Vec<_>>(), [(&"feature".to_string(), &"/proj".to_string())]);
-    assert_eq!(host.git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "HEAD\n");
+    assert_eq!(branches.iter().collect::<Vec<_>>(), [(&"feature".to_string(), &vec!["/proj".to_string()])]);
+    assert_eq!(host.checked_out_branch(&wt).unwrap(), None);
     host.git(&wt, &["switch", "-c", "orchestrator/x", "origin/main"]).unwrap();
-    assert_eq!(host.git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "orchestrator/x\n");
+    assert_eq!(host.checked_out_branch(&wt).unwrap().as_deref(), Some("orchestrator/x"));
     host.write(&format!("{wt}/f.py"), "x", false).unwrap();
     host.write("/proj/mine.py", "x", false).unwrap();
     assert_eq!(git_status(&host, &wt).unwrap(), format!("?? {wt}/f.py\n"));
@@ -167,7 +185,7 @@ fn worktrees_see_their_own_branch_and_changes() {
     host.remove_worktree("/proj", &wt, true).unwrap();
     assert!(!host.is_worktree("/proj", &wt).unwrap());
     assert_eq!(host.git("/proj", &["switch", "--quiet", "main"]).unwrap(), "");
-    assert_eq!(host.git("/proj", &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "main\n");
+    assert_eq!(host.checked_out_branch("/proj").unwrap().as_deref(), Some("main"));
     assert_eq!(host.git("/proj", &["remote", "get-url", "origin"]).unwrap(), "git@github.com:o/r.git\n");
     host.state().has_origin = false;
     assert_eq!(host.git_run("/proj", &["remote", "get-url", "origin"], 60).unwrap().status, 2);
@@ -280,8 +298,8 @@ fn run_states_and_session_logs() {
     let ages: Vec<u64> = states.iter().map(SavedRun::age).collect();
     assert_eq!(ages, [0, 400]);
     host.state().session_logs.insert(("claude".into(), "s1".into()), "log".into());
-    assert_eq!(host.session_log("claude", "s1").unwrap().as_deref(), Some(&b"log"[..]));
-    assert_eq!(host.session_log("pi", "s1").unwrap(), None);
+    assert_eq!(host.session_log("claude", "s1", None).unwrap().as_deref(), Some(&b"log"[..]));
+    assert_eq!(host.session_log("pi", "s1", None).unwrap(), None);
 }
 
 #[test]
@@ -333,7 +351,8 @@ fn an_unplayed_git_command_fails_the_test() {
 #[test]
 fn push_branch_scans_and_lands_the_branch_s_commit() {
     let host = FakeHost::new(Some("abc123"), "orchestrator/x");
-    host.push_branch("/proj", "/proj", "orchestrator/x", "base0", "/r/leaks.json").unwrap();
+    let published = published(&host);
+    host.push_branch("/proj", "/proj", "orchestrator/x", "base0", "/r/leaks.json", &published).unwrap();
     let s = host.state();
     assert_eq!(s.scans.iter().map(|scan| scan.commit.as_str()).collect::<Vec<_>>(), ["abc123"]);
     assert_eq!(s.remote.get("orchestrator/x").map(String::as_str), Some("abc123"));

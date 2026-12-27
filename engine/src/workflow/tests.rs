@@ -23,29 +23,40 @@ use serde_json::Value;
 mod blocked;
 mod crash_resume;
 mod default_prompts;
+mod fix_round_workspace;
 mod gate_switch;
 mod gone_base;
 mod harnesses;
 mod heartbeat;
 mod interrupted;
+mod left_off_branch;
 mod local_gate;
+mod lock_refs;
 mod locked_files;
 mod one_run;
 mod orchestrator_checks;
+mod origin_changed;
+mod origin_refuses;
 mod other_runs_branch;
 mod other_workflows;
 mod prompt_delivery;
 mod proofs;
+mod published_history;
 mod pull_request;
 mod quality_gate;
 mod quality_resume;
 mod resume;
 mod resume_pull_request;
 mod round_refs;
+mod run_end_worktree;
 mod secret_scan;
 mod seeded_spec;
+mod steps_worktree;
+mod tree_setup;
 mod turn_timings;
+mod unpushed_commits;
 mod unused_workspace;
+mod usage_limits;
 mod verdict_steps;
 mod waits_on_human;
 mod waits_outside;
@@ -147,9 +158,9 @@ fn strings(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
 
-/// What Host::push_branch gives `git push` for branch.
-fn refspec(branch: &str) -> String {
-    format!("refs/heads/{branch}:refs/heads/{branch}")
+/// The arguments of the `git push` by which Host::push_branch publishes commit as origin's branch.
+fn push_of(commit: &str, branch: &str) -> Vec<String> {
+    strings(&["push", "--quiet", "--no-follow-tags", "origin", &format!("{commit}^{{commit}}:refs/heads/{branch}")])
 }
 
 fn text(saved: &Object, key: &str) -> Option<String> {

@@ -1744,6 +1744,30 @@ fn the_previewed_runs_are_closed_and_say_what_was_done_and_discarded() {
 }
 
 #[test]
+fn a_run_naming_a_worktree_not_its_own_is_closed_with_that_worktree_kept() {
+    let (repo, wt, answering) = closing();
+    let mine = format!("{}/mine", repo.outside);
+    repo.git(&["worktree", "add", "--quiet", "--detach", &mine]);
+    crate::host::tests::put(&format!("{mine}/new.py"), "new\n");
+    let state = format!("{}/{RUNS_DIR}/{CLOSE_FAILED}/state.json", repo.path);
+    let mut saved = RunState::from_text(&crate::host::tests::read(&state)).unwrap();
+    saved.worktree = Some(mine.clone());
+    repo.host.write(&state, &saved.to_text(), false).unwrap();
+    let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));
+    let kept = format!("{mine} (not the run's own, which goes at {WORKTREES_DIR}/a1b2c3)");
+
+    let preview = closed_runs(&answering.post(&target, r#"{"dry_run": true}"#));
+    let runs = closed_runs(&answering.post(&target, &close_body(&preview)));
+
+    let would = format!("keep worktree {kept}; keep branch {CLOSE_BRANCH}: checked out in {wt}");
+    assert_eq!(preview[1], swept(CLOSE_FAILED, closed(&would, &[])));
+    let done = format!("workspace already gone; worktree kept: {kept}; branch kept: checked out in {wt}");
+    assert_eq!(runs[1], swept(CLOSE_FAILED, closed(&done, &[])));
+    assert_eq!(crate::host::tests::read(&format!("{mine}/new.py")), "new\n");
+    assert_eq!(crate::host::tests::read(&format!("{wt}/app.py")), "changed\n");
+}
+
+#[test]
 fn previewed_runs_sent_back_with_their_closed_outcome_are_closed_too() {
     let (repo, _wt, answering) = closing();
     let target = format!("/close?{}", urlencode(&[("cwd", &repo.path)]));

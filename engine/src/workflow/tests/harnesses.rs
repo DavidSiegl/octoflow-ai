@@ -29,7 +29,7 @@ fn permissions(kind: &str, mode: &str) -> Option<Vec<String>> {
 }
 
 /// The arguments that start an agent of harness kind on model m; opencode takes the model in its config, exported
-/// before it starts (opencode_s_config_is_exported_before_it_starts).
+/// before it starts (each_agent_s_variables_are_exported_before_it_starts).
 fn on_model(kind: &str) -> Vec<String> {
     strings(if kind == "opencode" { &["--standalone"] } else { &["--model", "m"] })
 }
@@ -369,7 +369,7 @@ fn run_dir_granted_in_worktree_runs_only() {
 }
 
 #[test]
-fn opencode_s_config_is_exported_before_it_starts() {
+fn each_agent_s_variables_are_exported_before_it_starts() {
     let f = worktree_run(Rc::new(FakeHost::default()), None);
     let kinds = [("build".to_string(), "opencode".to_string())].into_iter().collect();
     let agents = agent_settings(None, &[("build", "m")], kinds);
@@ -377,11 +377,17 @@ fn opencode_s_config_is_exported_before_it_starts() {
     let calls = f.herdr.state().calls.clone();
     let exported: Vec<&Call> = calls.iter().filter(|c| matches!(c, Call::Export { .. })).collect();
     let config = format!(r#"{{"model":"m","permission":{{"external_directory":{{"{}/*":"allow"}}}}}}"#, f.state.dir());
-    let export = Call::Export { pane: "w1:p2".into(), vars: vec![("OPENCODE_CONFIG_CONTENT".into(), config)] };
-    assert_eq!(exported, [&export]);
-    let at = |name: &str| calls.iter().position(|c| matches!(c, Call::Start { name: n, .. } if n == name)).unwrap();
-    let exported_at = calls.iter().position(|c| *c == export).unwrap();
-    assert!(at("spec-a1b2c3") < exported_at && exported_at < at("build-a1b2c3"), "{calls:?}");
+    // What every agent gets, so that its git reads the commits the engine's does.
+    let as_made = ("GIT_NO_REPLACE_OBJECTS".to_string(), "1".to_string());
+    let export = |pane: &str, own: &[(String, String)]| Call::Export {
+        pane: pane.into(),
+        vars: [std::slice::from_ref(&as_made), own].concat(),
+    };
+    let opencode_s = [("OPENCODE_CONFIG_CONTENT".to_string(), config)];
+    assert_eq!(exported, [&export("w1:p1", &[]), &export("w1:p2", &opencode_s), &export("w1:p3", &[])]);
+    let started = calls.iter().filter(|c| matches!(c, Call::Export { .. } | Call::Start { .. }));
+    let kinds: Vec<bool> = started.map(|c| matches!(c, Call::Export { .. })).collect();
+    assert_eq!(kinds, [true, false].repeat(3), "{calls:?}");
 }
 
 #[test]

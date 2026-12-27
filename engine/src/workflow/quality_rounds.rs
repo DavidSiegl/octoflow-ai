@@ -9,19 +9,19 @@ use std::rc::Rc;
 use super::step_prompt::RunView;
 use super::{Outcome, Stopped, Workflow};
 use crate::checks::{judge_run, orchestrator_checks, RunChange, RunFindings, SLOW_STEP_MARGIN};
-use crate::constants::{CI_POLL_SECONDS, QUALITY_TIMEOUT};
+use crate::constants::{CI_POLL_SECONDS, QUALITY_TIMEOUT, REMOTE};
 use crate::error::OrchestratorError;
-use crate::host::{LeaksFound, PushError, Scanned};
+use crate::host::{Host, LeaksFound, PushError, Scanned};
 use crate::json::Object;
 use crate::local_gate::{self, LocalVerdict};
 use crate::paths::file_name;
-use crate::pipeline::{Step, QUALITY};
+use crate::pipeline::{Step, QUALITY, WATCH};
 use crate::prompts::Prompt;
 use crate::quality::{
     could_not_judge_report, gate_failures, leak_report, parse_gate, read_report, under_gate_line, GateFailures,
     Judgement, QUALITY_OK,
 };
-use crate::state::QualityRound;
+use crate::state::{EarlierCommits, QualityRound};
 
 impl<'a> Workflow<'a> {
     /// The current quality round of round n, of the quality-gated step gated; false when its gate sends the change
@@ -136,17 +136,19 @@ impl<'a> Workflow<'a> {
             Err(PushError::Leaks(found)) => return Ok((self.leak_report(n, q, &found), None)),
         }
         let built_in_pin = self.state.built_in_gate_pin.clone().unwrap_or_else(|| local_gate::BUILT_IN_PIN.to_string());
-        let job = local_gate::start(self.host, &work_dir, &snapshot, &base, &built_in_pin, &self.state.gate_dir(n, q))?;
-        let waited = self.poll(&job, deadline);
-        if waited.is_err() {
-            let host = self.host;
-            // Run as a finally block, so that a Ctrl-C still pending lets the stop start.
-            if let Err(e) = self.interrupt.finally(|| job.stop(host)) {
-                self.human.log(&format!("[quality] could not stop the quality gate: {e}"));
-            }
-        }
+        let out = self.state.gate_dir(n, q);
+        let started = local_gate::start(self.host, self.interrupt, &work_dir, &snapshot, &base, &built_in_pin, &out);
+        let job = self.started(started)?;
+        let ask = |host: &dyn Host| job.verdict(host);
+        let judged = self.await_job("the quality gate", (CI_POLL_SECONDS, deadline), ask, |host| job.stop(host))?;
+        let Some(verdict) = judged else {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "quality gate: the local gate did not finish within {QUALITY_TIMEOUT}s of the round's start; resume to \
+                 go on"
+            ))));
+        };
         let place = self.state.quality_place(n, q);
-        let (release, quality, json) = match waited? {
+        let (release, quality, json) = match verdict {
             LocalVerdict::Judged { release, quality, json } => (release, quality, json),
             LocalVerdict::CouldNotJudge(said) => {
                 let intro = format!(
@@ -164,25 +166,6 @@ impl<'a> Workflow<'a> {
         Ok((text, Some(found.added_to(judged))))
     }
 
-    /// Ask job for its verdict every CI_POLL_SECONDS until it gives one, and return that, keeping the heartbeat
-    /// between the calls. Errors: the job's (local_gate::Judging::verdict), at once; no verdict by deadline, a
-    /// monotonic time; saving fails; a takeover or the Ctrl-C.
-    fn poll(&mut self, job: &local_gate::Judging, deadline: f64) -> Outcome<LocalVerdict> {
-        loop {
-            if let Some(verdict) = job.verdict(self.host)? {
-                return Ok(verdict);
-            }
-            if self.clocks.monotonic() >= deadline {
-                return Err(Stopped::Failed(OrchestratorError(format!(
-                    "quality gate: the local gate did not finish within {QUALITY_TIMEOUT}s of the round's start; \
-                     resume to go on"
-                ))));
-            }
-            self.heartbeat()?;
-            self.pause(CI_POLL_SECONDS)?;
-        }
-    }
-
     /// The run's base. Errors: it has none yet, which a quality round never meets.
     fn base(&self) -> Result<String, OrchestratorError> {
         self.state.base.clone().ok_or_else(|| OrchestratorError("a quality round before the run has a base".into()))
@@ -190,11 +173,14 @@ impl<'a> Workflow<'a> {
 
     /// The quality file of quality round q of round n, whose snapshot was not judged for the secrets found.
     fn leak_report(&self, n: u32, q: u32, found: &LeaksFound) -> String {
+        // Where the commit is that the base of a run started later will be (Workflow::base_of_work_from).
+        let base_branch =
+            if self.state.pull_request { format!("{REMOTE}'s base branch") } else { "the base branch".into() };
         let intro = format!(
             "{} in the snapshot of {}, so the local gate did not judge the change. Take each secret \
              below out of the change; a comment telling gitleaks to allow its line counts as one too. If one is not a \
              secret, say so in your report: only the human can let it through, and not in this run, which keeps the \
-             rules of its base: listed as `file:rule:line` in .gitleaksignore on the base branch, it passes in a run \
+             rules of its base: listed as `file:rule:line` in .gitleaksignore on {base_branch}, it passes in a run \
              started after that.",
             found.found(),
             self.state.quality_place(n, q)
@@ -205,11 +191,17 @@ impl<'a> Workflow<'a> {
     /// What the orchestrator's checks find in snapshot sha (judge_run), their slow steps kept to the round's deadline,
     /// a monotonic time.
     ///
+    /// They hold the change against the run's spec, so they leave out the commits that were in the checkout when the
+    /// run was first started, which the spec never asked for (EarlierCommits::Vouched). In a fix round they judge from
+    /// the base, as the branch may have merged newer commits of origin's in since the run started.
+    ///
     /// The checks' in_time keeps the run's heartbeat going between their slow steps. A stop the heartbeat meets (a
     /// takeover, the Ctrl-C) lets the checks start no more slow steps, and is the error once they are done. Errors:
     /// that stop; git or a check fails.
     fn orchestrator_findings(&mut self, sha: &str, deadline: f64) -> Outcome<RunFindings> {
         let base = self.base()?;
+        let vouched = self.state.phase != WATCH && self.view().earlier_commits()? == EarlierCommits::Vouched;
+        let base = self.state.work_start().filter(|_| vouched).map_or(base, str::to_string);
         let pipeline = Rc::clone(&self.pipeline);
         // A workflow without a contract step has only its task to say what the change is for.
         let spec = Some(self.last_text(pipeline.contract(), 0)?).filter(|s| !s.is_empty());

@@ -78,6 +78,13 @@ fn helped_flags(h: &Harness) -> Vec<(String, String)> {
     pairs
 }
 
+/// What Codex answers codex_hook's question with: the hook of herdr's integration, at the trust status.
+fn codex_lists_the_hook(status: &str) -> Answer {
+    let hook = r#"{"command": "bash '/home/u/.codex/herdr-agent-state.sh' session", "trustStatus": "STATUS"}"#;
+    let hook = hook.replace("STATUS", status);
+    completed(&format!(r#"{{"id": "octoflow-hooks", "result": {{"data": [{{"hooks": [{hook}]}}]}}}}"#))
+}
+
 /// How a command FakeTools plays ends.
 #[derive(Clone, Debug)]
 enum Answer {
@@ -156,6 +163,7 @@ impl FakeTools {
             ("gh auth status", completed("github.com\n  ✓ Logged in to github.com\n")),
             ("gitleaks git --help", completed(&format!("Usage: gitleaks git [flags]\n  {GITLEAKS_NEW_FLAG} string\n"))),
             ("sh -c", completed("")),
+            ("codex app-server", codex_lists_the_hook("trusted")),
             ("gh repo view", completed(r#"{"url": "https://github.com/me/proj"}"#)),
             ("git -C /proj rev-parse --show-toplevel", completed("/proj\n")),
             ("git -C /proj remote get-url origin", completed("git@github.com:me/proj.git\n")),
@@ -212,14 +220,25 @@ impl FakeTools {
             if !t.targets.contains(&target) {
                 return ran(255, "", &format!("ssh: connect to host {target}: Connection refused"));
             }
-            (Some(target), shlex_split(&argv[argv.len() - 1]))
+            // A ProcessHost's command comes behind env and what it sets for git, which is not what these tools answer.
+            let words = shlex_split(&argv[argv.len() - 1]).into_iter();
+            (Some(target), words.skip_while(|w| w == "env" || w.starts_with("GIT_")).collect::<Vec<_>>())
         } else {
             (None, argv.to_vec())
+        };
+        // Nor are the options a ProcessHost gives its own git before the command's.
+        let argv = match argv.iter().position(|w| w != "git" && w != "-c" && !w.contains('=')) {
+            Some(at) if argv[0] == "git" => [&argv[..1], &argv[at..]].concat(),
+            _ => argv,
         };
         t.calls.push((target.clone(), argv.clone()));
         t.envs.push(env.to_vec());
         if let Some(answer) = t.answer_with.as_ref().and_then(|with| with(target.as_deref(), &argv)) {
             return played(&answer);
+        }
+        // The settings by which a failed git's words are shown (host::hiding_logins): none but the defaults.
+        if argv.ends_with(&["config", "--null", "--list"].map(String::from)) {
+            return ran(0, "", "");
         }
         if argv == ["true"] {
             return ran(0, "", "");
@@ -228,6 +247,10 @@ impl FakeTools {
         if is_preflight(&argv) {
             let answer = t.answers[&vec!["sh".to_string(), "-c".to_string()]].clone();
             return played(&answer);
+        }
+        // codex_hook's script, answered as the server it asks.
+        if argv[0] == "sh" && argv[2] == codex_hook::ASK {
+            return played(&t.answers[&["codex", "app-server"].map(String::from).to_vec()].clone());
         }
         // Host::github_repository's script, answered as the gh command it ends in.
         if argv[0] == "sh" && argv[2].ends_with("&& gh repo view --json url") {
@@ -371,6 +394,9 @@ fn all_present() {
     let mut want: Vec<String> = vec!["herdr".into(), "reaching herdr".into(), "pane shell".into()];
     for kind in HARNESS_NAMES {
         want.extend([format!("{kind} CLI"), format!("{kind} integration")]);
+        if kind == "codex" {
+            want.push("codex hook".into());
+        }
     }
     want.extend(
         ["git", "gh", "gitleaks", "git checkout", "origin", "origin on GitHub", "local quality gate"].map(String::from),
@@ -381,7 +407,7 @@ fn all_present() {
     assert_eq!(checks["herdr"].detail, "herdr 0.9.1");
     assert_eq!(checks["pane shell"].detail, "/bin/bash ($SHELL)");
     assert_eq!(checks["claude integration"].detail, "current (v3)");
-    assert_eq!(checks["origin"].detail, "git@github.com:me/proj.git");
+    assert_eq!(checks["origin"].detail, "github.com:me/proj.git");
     assert_eq!(checks["origin on GitHub"].detail, "https://github.com/me/proj");
     let (out, status) = reported(&checks, &order);
     assert_eq!(status, 0);
@@ -559,6 +585,58 @@ fn each_harness_cli_passes_when_its_help_lists_every_flag_a_run_passes_it_readin
     assert_eq!(got, want, "each help is read once: {helps:?}");
     // No harness is started with a run's flags.
     assert!(!tools.tools().calls.iter().any(|(_, argv)| argv.iter().any(|a| a == PROBED_SESSION)));
+}
+
+/// The SSH target of each time codex was asked about its hooks, in order.
+fn asked_codex_hooks(tools: &FakeTools) -> Vec<Option<String>> {
+    let asked = |argv: &[String]| argv[0] == "sh" && argv[2] == codex_hook::ASK;
+    tools.tools().calls.iter().filter(|(_, argv)| asked(argv)).map(|(target, _)| target.clone()).collect()
+}
+
+#[test]
+fn a_hook_codex_does_not_trust_is_a_warning_of_its_own_that_says_how_to_trust_it() {
+    for status in ["untrusted", "modified"] {
+        let tools = FakeTools::new();
+        tools.answer("codex app-server", codex_lists_the_hook(status));
+        let order = names(&tools, Some("/proj"));
+        let checks = setup(&tools, None, Some("/proj"));
+        assert_eq!(failed(&checks, &order), ["codex hook"]);
+        let hook = &checks["codex hook"];
+        assert_eq!(hook.level, checks["codex integration"].level);
+        assert!(hook.detail.ends_with("; needed only for a role that runs in codex"), "{hook:?}");
+        let (out, exit) = reported(&checks, &order);
+        assert_eq!(exit, 0);
+        assert!(out.contains("warn    codex hook: "), "{out}");
+        assert!(out.contains("fix: open `codex` in the project where the agents run and trust the hook\n"), "{out}");
+    }
+}
+
+#[test]
+fn codex_is_asked_about_its_hook_where_the_agents_run() {
+    let tools = FakeTools::new();
+    assert!(setup(&tools, Some("box"), Some("/proj"))["codex hook"].ok);
+    assert_eq!(asked_codex_hooks(&tools), [Some("me@box".to_string())]);
+}
+
+#[test]
+fn without_codex_or_its_integration_nothing_is_said_of_its_hook() {
+    let (no_codex, no_herdr, no_integration) = (FakeTools::new(), FakeTools::new(), FakeTools::new());
+    no_codex.remove("codex");
+    no_herdr.remove("herdr");
+    let listing = integrations_current().replace("codex: current (v3)", "codex: not installed");
+    no_integration.answer("herdr integration status", completed(&listing));
+    for tools in [no_codex, no_herdr, no_integration] {
+        assert!(!setup(&tools, None, Some("/proj")).contains_key("codex hook"));
+        assert_eq!(asked_codex_hooks(&tools), []);
+    }
+}
+
+#[test]
+fn a_codex_whose_cli_check_fails_for_a_flag_is_still_asked_about_its_hook() {
+    let tools = FakeTools::new();
+    tools.answer("codex resume --help", Answer::TimesOut);
+    let checks = setup(&tools, None, None);
+    assert!(!checks["codex CLI"].ok && checks["codex hook"].ok, "{checks:?}");
 }
 
 /// help with flag renamed `--octoflow-renamed` only on its option lines, those indented no deeper than
@@ -952,7 +1030,7 @@ fn the_local_gate_check_names_the_release_that_judges_the_project() {
     assert!(older.ok, "{older:?}");
     let detail = format!(
         "{ready}the checkout's ci/gate.pin holds its runs at octoflow-gate 0.7.0, older than the built-in {built_in}: \
-         delete ci/gate.pin, and commit that, to follow it"
+         delete ci/gate.pin, and commit and push that, to follow it"
     );
     assert_eq!(older.detail, detail);
     pin(&built_in);
@@ -967,12 +1045,12 @@ fn the_local_gate_check_names_the_release_that_judges_the_project() {
         "the checkout's ci/gate.pin holds its runs at octoflow-gate 99.0.0, newer than the built-in {built_in}, whose \
          report this octoflow may not read; needed only for --quality-gate local"
     );
-    let fix = "update octoflow, or delete ci/gate.pin, and commit that, to follow it";
+    let fix = "update octoflow, or delete ci/gate.pin, and commit and push that, to follow it";
     assert_eq!(newer, check_of("local quality gate", Level::Optional, false, &detail, fix));
 
     // A pin every gated run refuses, by its line or by its release, is not ok, with how to mend it.
     let mend = "write a `<version> <sha256>` line of 0.7.0 or later, or delete ci/gate.pin to follow the built-in \
-                release, and commit that";
+                release, and commit and push that";
     tools.tools().files.insert("/proj/ci/gate.pin".into(), "0.9.0\n".into());
     let malformed = gate(Some("/proj"));
     assert!(!malformed.ok && malformed.detail.starts_with("ci/gate.pin: its first line '0.9.0'"), "{malformed:?}");
@@ -1102,7 +1180,7 @@ fn setup_gate_writes_the_missing_files_where_the_agents_run_and_keeps_the_rest()
     assert_eq!(set_up_writes(&tools, Some("me@box")), ["/home/u/proj"]);
     assert_eq!(set_up_writes(&tools, None), Vec::<String>::new());
     let tail = "kept    gate.toml: already there\n\
-                --quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.\n";
+                --quality-gate local reads these from a run's base commit: commit them, and push them to the base branch, for a run to be judged by them.\n";
     assert!(out.ends_with(tail), "{out}");
 }
 
@@ -1115,7 +1193,7 @@ fn setup_gate_prints_init_s_notes_after_the_files() {
     let tail = "wrote   gate.toml\n\
                 note    gate: needs its `gate` profile\n\
                 note    gate: and more\n\
-                --quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.\n";
+                --quality-gate local reads these from a run's base commit: commit them, and push them to the base branch, for a run to be judged by them.\n";
     assert!(out.ends_with(tail), "{out}");
 }
 
@@ -1231,7 +1309,7 @@ fn cwd_resolved_as_a_run_resolves_it() {
     let checks = setup(&tools, Some("box"), Some("~/proj"));
     assert_eq!(
         (checks["git checkout"].detail.as_str(), checks["origin"].detail.as_str()),
-        ("/home/u/proj", "git@github.com:me/p.git")
+        ("/home/u/proj", "github.com:me/p.git")
     );
     let in_home = |(target, argv): &(Option<String>, Vec<String>)| {
         let resolves = argv[0] == "sh" && argv[2].starts_with("if cd -- \"$HOME$1\"") && argv[4] == "/proj";

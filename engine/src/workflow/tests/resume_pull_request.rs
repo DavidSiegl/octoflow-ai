@@ -7,11 +7,18 @@
 use super::pull_request::{git_calls, BRANCH, FAST_FORWARD, FETCH, MERGE};
 use super::*;
 use crate::constants::PR_SECTION_LIMIT;
+use crate::host::fake::commit_on;
 use crate::host::GIT_STATUS_ARGS;
 use crate::state::{PushOnly, BRANCH_PUSHED_ONLY};
 use crate::test_support::herdr_server;
 
-const ON_BRANCH: &[&str] = &["rev-parse", "--abbrev-ref", "HEAD"];
+const ON_BRANCH: &[&str] = &["symbolic-ref", "--quiet", "HEAD"];
+
+/// All that a run refused off its branch asks git: ON_BRANCH, and then where that branch is, whose commits HEAD's are
+/// compared with; here there is none.
+fn off_branch_reads() -> [Vec<String>; 2] {
+    [strings(ON_BRANCH), strings(&["rev-parse", "-q", "--verify", &format!("refs/heads/{BRANCH}")])]
+}
 /// The git commands that would change the tree, the branch or origin.
 const MUTATING: &[&str] = &["add", "commit", "merge", "push", "switch"];
 
@@ -36,8 +43,8 @@ fn host_on(head: &str, branch: &str) -> Rc<FakeHost> {
     Rc::new(FakeHost::new(Some(head), branch))
 }
 
-fn count(calls: &[Vec<String>], call: &[&str]) -> usize {
-    calls.iter().filter(|c| **c == strings(call)).count()
+fn count(calls: &[Vec<String>], start: &[&str]) -> usize {
+    calls.iter().filter(|c| c.starts_with(&strings(start))).count()
 }
 
 /// The run fails naming both branches, state.json records it as resumable, and nothing in git_calls changed the
@@ -80,9 +87,11 @@ fn resumed_review_ends_in_a_pull_request() {
 
 #[test]
 fn spec_resumed_after_switching_keeps_the_base_branch() {
-    // The earlier orchestrator stopped between `git switch -c` and saving the build phase.
+    // The earlier orchestrator stopped between `git switch -c`, before which it saved the branch and where it starts,
+    // and saving the build phase.
     let mut state = saved_run("spec", 0, &["spec"]);
     state.pull_request = true;
+    (state.branch, state.start_commit) = (Some(BRANCH.into()), Some(BASE_COMMIT.into()));
     state.base_branch = Some("main".into());
     let f = Fixture::resume(
         host_on(BASE_COMMIT, BRANCH),
@@ -94,7 +103,7 @@ fn spec_resumed_after_switching_keeps_the_base_branch() {
     f.put(&f.state.spec_path(), "# Add a token-bucket rate limiter\n");
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    assert_eq!(count(&calls, &["switch", "-c", BRANCH]), 0);
+    assert_eq!(count(&calls, &["switch", "-c", BRANCH, BASE_COMMIT]), 0);
     assert_eq!(f.host.state().prs[0].base, "main");
     // Neither before the interview nor before branching: the only fetch is the one at publish.
     assert_eq!(count(&calls, FAST_FORWARD), 0);
@@ -107,7 +116,7 @@ fn publish_resumed_after_the_commit_does_not_commit_again() {
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     assert!(!calls.iter().any(|c| c[0] == "commit"));
-    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]), 1);
+    assert_eq!(calls.iter().filter(|c| **c == push_of("def456", BRANCH)).count(), 1);
     assert_eq!(f.host.state().prs.len(), 1);
     assert!(!f.herdr.state().calls.iter().any(|c| matches!(c, Call::Workspace { .. })));
     // Whether HEAD is the Builder's commit or the merge commit after it, origin's base is in it.
@@ -272,7 +281,7 @@ fn publish_resumed_with_no_pr_pushes_the_branch_and_opens_no_pull_request() {
     assert_eq!((s.phase.as_str(), s.push_only, s.pr_url.as_deref()), ("done", Some(PushOnly::Pushed), None));
     assert_eq!((s.branch.as_deref(), s.error.as_deref()), (Some(BRANCH), None));
     let calls = git_calls(&f);
-    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]), 1);
+    assert_eq!(calls.iter().filter(|c| **c == push_of("def456", BRANCH)).count(), 1);
     assert!(!calls.iter().any(|c| c[0] == "merge" || c[0] == "commit"), "{calls:?}");
     assert_eq!(calls.last(), Some(&strings(&["switch", "--quiet", "main"])));
     let host = f.host.state();
@@ -292,7 +301,7 @@ fn review_resumed_with_no_pr_commits_and_pushes_once_approved() {
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     assert_eq!(calls.iter().filter(|c| c[0] == "commit").count(), 1);
-    assert_eq!(count(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]), 1);
+    assert_eq!(calls.iter().filter(|c| **c == push_of(&commit_on(BASE_COMMIT), BRANCH)).count(), 1);
     assert!(f.host.state().prs.is_empty());
 }
 
@@ -328,7 +337,7 @@ fn resume_on_another_branch_fails_before_any_turn() {
             assert_eq!(text(&saved, "phase").as_deref(), Some(phase));
             assert_eq!(f.herdr.state().calls, []);
             assert!(f.gate.borrow().jobs.is_empty(), "{phase}: {:?}", f.gate.borrow().jobs);
-            assert_eq!(git_calls(&f), [strings(ON_BRANCH)]);
+            assert_eq!(git_calls(&f), off_branch_reads());
         }
     }
 }
@@ -343,7 +352,7 @@ fn publish_resumed_on_another_branch_touches_nothing() {
     }
     let f = Fixture::resume(host, approved_publish(), vec![], &[], &[]);
     assert_refused(&f, "main");
-    assert_eq!(git_calls(&f), [strings(ON_BRANCH)]);
+    assert_eq!(git_calls(&f), off_branch_reads());
     assert!(f.host.state().merge_head);
 }
 
@@ -379,7 +388,7 @@ fn branch_switched_during_a_turn_is_refused_before_the_commit() {
             saved
         };
         assert_eq!(text(&saved, "phase").as_deref(), Some("publish"), "{role}");
-        assert_eq!(git_calls(&f), [strings(ON_BRANCH)], "{role}");
+        assert_eq!(git_calls(&f), off_branch_reads(), "{role}");
 
         f.host.state().branch = BRANCH.into();
         let f2 = Fixture::resume(Rc::clone(&f.host), RunState::from_saved(&saved).unwrap(), vec![], &[], &[]);

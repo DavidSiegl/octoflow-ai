@@ -44,6 +44,14 @@ pub const AGENT_START_TIMEOUT_MS: u64 = 60_000;
 pub const POLL_SECONDS: u64 = 3;
 /// How long a Builder or Reviewer may sit idle without its handoff file before the human is told.
 pub const STALL_SECONDS: u64 = 180;
+/// The longest a turn waits for its agent's usage limit to reset, in seconds, before the run fails.
+pub const LIMIT_WAIT_SECONDS: i64 = 6 * 3600;
+/// How long, in seconds, a turn whose agent's usage limit names no reset still to come waits before each try of the
+/// agent again: the first try's wait, the second's, and so on, the last for every later one.
+pub const LIMIT_RETRY_SECONDS: [i64; 4] = [5 * 60, 10 * 60, 20 * 60, 30 * 60];
+/// How long, in seconds, an agent prompted after its usage limit may go without working or stopping before its turn's
+/// time runs again: a limit still standing is refused well within it, and an agent that hangs still times out.
+pub const LIMIT_TRY_SECONDS: u64 = 120;
 /// How long one attempt waits for an agent to take a prompt: herdr reports it working or blocked, or its handoff
 /// file appears. An agent reported idle before its input takes text, as behind a startup dialog, drops the prompt.
 pub const PROMPT_DELIVERY_SECONDS: u64 = 30;
@@ -130,16 +138,44 @@ pub const PYPI_TIMEOUT: u64 = 15;
 pub const CRATES_IO_TIMEOUT: u64 = 15;
 /// Seconds between two looks at the local gate's job.
 pub const CI_POLL_SECONDS: u64 = 10;
+/// Seconds between two looks at a job of a worktree's setup: shorter than the gate's, since the run waits on it before
+/// its interview, and many take a few seconds.
+pub const SETUP_POLL_SECONDS: u64 = 2;
+/// How long the setup command of a run's worktree, or the copy of files into it, may take before it is stopped and the
+/// run fails. Seconds.
+pub const SETUP_TIMEOUT: u64 = 30 * 60;
 /// How long one quality round may wait on the local gate's job before the run fails. Seconds.
 pub const QUALITY_TIMEOUT: u64 = 1200;
-/// git's switches for how it reads every pathspec, which no process the orchestrator starts inherits: its pathspecs
-/// are written in git's default syntax, and each switch changes what one matches without an error, as under ICASE a
-/// `:(literal)` path such as top_literal's matches a file whose name differs in case. The gate leaves them out of
-/// its own processes' environment for its own pathspecs, as tool_env says in octoflow-gate, the release ci/gate.pin
-/// names.
+/// git's switches for how it reads every pathspec, left out of the environment that crate::env::child_env gives, which
+/// says who gets that: the engine's pathspecs are written in git's default syntax, and each switch changes what one
+/// matches without an error, as under ICASE a `:(literal)` path such as top_literal's matches a file whose name differs
+/// in case. The gate leaves them out of its own processes' environment for its own pathspecs, as tool_env says in
+/// octoflow-gate, the release ci/gate.pin names.
 pub const GIT_PATHSPEC_ENV: [&str; 4] =
     ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"];
-/// A run's local refs are under refs/orchestrator/<key>/ (crate::state::refs_prefix).
+/// git's variables that name another repository than the one at a command's directory, or part of one, or that change
+/// what a commit's history reads as, left out of the environment that crate::env::child_env gives, which says who gets
+/// that: so the engine's git and an agent's work on the same files, commits and refs. Those of `git
+/// rev-parse --local-env-vars`, but for GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, settings that may say how to reach
+/// origin, and GIT_NO_REPLACE_OBJECTS, which crate::env::COMMITS_AS_MADE sets; and GIT_TEST_COMMIT_GRAPH, by which git
+/// reads the commit-graph though core.commitGraph is off. Left out rather than set to a file that is empty: a clone
+/// that is shallow has a `shallow` file of its own, which git must read. A script that needs one sets it itself.
+pub const GIT_REPOSITORY_ENV: [&str; 13] = [
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_PREFIX",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_SHALLOW_FILE",
+    "GIT_GRAFT_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_TEST_COMMIT_GRAPH",
+];
+/// A run's local refs are under a directory of their own here (crate::state::RunState::refs_prefix).
 pub const LOCAL_REFS_PREFIX: &str = "refs/orchestrator/";
 /// How many lines crate::host::last_lines keeps of a log it shows: herdr server's log, when it fails to start; the
 /// local gate's output.

@@ -15,8 +15,8 @@
 //!   nothing: it runs detached from the engine, so where its runs fell among the engine's commands would differ from
 //!   run to run.
 //!
-//! Every herdr and gh command, and each state.json a command finds changed, goes into the ledger. gitleaks is the
-//! real one.
+//! Every herdr and gh command, and each state.json a command finds changed, goes into the ledger, but for the herdr
+//! commands of an export (EXPORT_VERBS). gitleaks is the real one.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -47,6 +47,11 @@ pub const HARNESS_NAMES: [&str; 5] = ["agy", "claude", "codex", "opencode", "pi"
 /// name antigravity-cli.
 const INTEGRATIONS: [&str; 5] = ["antigravity-cli", "claude", "codex", "opencode", "pi"];
 
+/// The verbs of the `pane` commands that a variable's export into a pane takes, which every start of an agent makes
+/// first. They answer as for a shell at its prompt that has run its line, and are not logged: the line holds a nonce, and
+/// the engine's own tests check what it types.
+const EXPORT_VERBS: [&str; 3] = ["process-info", "run", "wait-output"];
+
 /// A herdr error answer, which herdr prints as {"error": {"code", "message"}} before exiting 1.
 struct HerdrFailure {
     code: &'static str,
@@ -62,7 +67,9 @@ pub fn herdr(ledger: &Ledger, args: &[String]) -> i32 {
     let script = ledger.script();
     let pids = ledger.engine_pids();
     let answer = ledger.change(|state| {
-        ledger.log(state, octoflow_engine::json::object([("herdr", strings(args))]), &invocation(), &pids);
+        if !args.windows(2).any(|w| w[0] == "pane" && EXPORT_VERBS.contains(&w[1].as_str())) {
+            ledger.log(state, octoflow_engine::json::object([("herdr", strings(args))]), &invocation(), &pids);
+        }
         perform_released(ledger, state);
         let mut command = args;
         if args.first().map(String::as_str) == Some("--machine") {
@@ -207,6 +214,15 @@ fn pane_command(state: &mut Object, args: &[&str]) -> Result<Value, HerdrFailure
         "get" => {
             pane(state, first)?;
             Ok(object([("pane", object([("pane_id", Value::from(first))]))]))
+        }
+        "process-info" => {
+            pane(state, flag(rest, "--pane"))?;
+            let at_its_prompt = [("shell_pid", Value::from(7)), ("foreground_process_group_id", Value::from(7))];
+            Ok(object([("process_info", object(at_its_prompt))]))
+        }
+        "run" | "wait-output" => {
+            pane(state, first)?;
+            Ok(object([]))
         }
         _ => Err(unknown(args)),
     }

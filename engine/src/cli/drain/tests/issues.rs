@@ -62,6 +62,15 @@ impl Drain {
         self.saved_run(&format!("issue-{n}"), run_id, age, &fields);
     }
 
+    /// Move the project's run run_id to /proj/pkg, a directory of its checkout kept apart
+    /// (crate::project_dir::Project::apart).
+    fn keep_apart(&self, run_id: &str) {
+        let mut host = self.cli.f.host.state();
+        let saved = host.files.shift_remove(&format!("/proj/{RUNS_DIR}/{run_id}/state.json")).unwrap();
+        host.files.insert(format!("/proj/pkg/{RUNS_DIR}/{run_id}/state.json"), saved);
+        host.nested = vec!["pkg".to_string()];
+    }
+
     /// The issue number each run drain started recorded, in order.
     fn run_issues(&self) -> Vec<u64> {
         self.runs.borrow().iter().map(|(s, _)| s.issue.as_ref().expect("the run records its issue").number).collect()
@@ -215,6 +224,20 @@ fn a_failed_run_of_an_issue_stops_this_drain_and_each_later_one_until_it_is_clos
 }
 
 #[test]
+fn the_command_to_resume_a_failed_run_names_the_directory_it_is_in() {
+    let d = Drain::new();
+    let id = "20261201-000000-111111";
+    d.issue_run(1, id, 10_000, &[("error", Value::from("it broke"))]);
+    d.issues(vec![listed(1, 0, &[], &[])]);
+    let r = d.drain_issues(vec![], &[]);
+    assert!(r.err.contains("resume it with `octoflow resume 111111 --cwd /proj`, or"), "{}", r.err);
+    d.keep_apart(id);
+    let r = d.drain_issues(vec![], &[]);
+    assert_eq!(r.status, EXIT_ERROR, "{}", r.err);
+    assert!(r.err.contains("resume it with `octoflow resume 111111 --cwd /proj/pkg`, or"), "{}", r.err);
+}
+
+#[test]
 fn a_forgotten_failed_run_no_longer_stops_drain() {
     let d = Drain::new();
     d.issue_run(1, "20261201-000000-111111", 10_000, &[("error", Value::from("it broke"))]);
@@ -362,12 +385,7 @@ fn an_issue_with_an_open_run_in_a_directory_kept_apart_below_the_top_level_is_sk
     let d = Drain::new();
     let id = "20261201-000000-111111";
     d.issue_run(1, id, 10_000, &[]);
-    {
-        let mut host = d.cli.f.host.state();
-        let saved = host.files.shift_remove(&format!("/proj/.octoflow-ai/runs/{id}/state.json")).unwrap();
-        host.files.insert(format!("/proj/pkg/.octoflow-ai/runs/{id}/state.json"), saved);
-        host.nested = vec!["pkg".to_string()];
-    }
+    d.keep_apart(id);
     d.issues(vec![listed(1, 0, &[], &[])]);
     let r = d.drain_issues(vec![], &[]);
     assert_eq!(r.status, 0, "{}", r.err);

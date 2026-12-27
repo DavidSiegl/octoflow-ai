@@ -15,7 +15,7 @@
 use std::fmt;
 
 use crate::error::OrchestratorError;
-use crate::harness::Usage;
+use crate::harness::{Usage, UsageLimit};
 use crate::host::Host;
 use crate::human::Human;
 use crate::state::{AgentRecord, Backend, RunState, UnofferedModel};
@@ -99,6 +99,20 @@ pub struct Seen {
     pub session: Option<String>,
 }
 
+/// How a role's agent stands to a usage limit (Agents::usage_limit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitStanding {
+    /// No limit holds it: it stopped at none, or has worked since the last one.
+    Clear,
+    /// Not known yet: its harness may still be recording the limit it just stopped at; or it was prompted after one and
+    /// has not got to work since; or it is not idle, and its backend cannot tell whether it has. The first lasts
+    /// seconds, with the agent idle; the second as long as the agent neither works nor stops, into its next turn if its
+    /// last one ended at the limit; the third until the agent stops, whether or not a limit ever held it.
+    Unsettled,
+    /// It stopped at this limit answering its last prompt.
+    Reached(UsageLimit),
+}
+
 /// How a role's agent is to start (Agents::start).
 #[derive(Clone, Copy, Debug)]
 pub struct AgentLaunch<'l> {
@@ -159,11 +173,22 @@ pub trait Agents: RunPlaces {
     /// backend's words, since it leaves clutter and nothing the run needs.
     fn close(&self, run: &RunState, human: &dyn Human);
 
-    /// Close the place of a run that failed before it launched an agent, when it has one still, as close does: it shows
-    /// nothing of what happened, and a resume opens another. Left open, which human is told in a log line, when this
-    /// orchestrator itself runs in it, as a resume typed in the run's herdr workspace does: closing it would end the
-    /// orchestrator before it said why the run failed.
-    fn close_unused(&self, run: &RunState, human: &dyn Human);
+    /// Close the place of a run that is failing, when it has one still, as close does, unless this orchestrator itself
+    /// runs in it, as a resume typed in the run's herdr workspace does: closing it would end the orchestrator before it
+    /// said why the run failed. Returns the place left open for that, in the backend's words ("herdr workspace w1"),
+    /// which human is told in a log line too; None otherwise.
+    fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String>;
+
+    /// End the run's agents where they run, for the run to go on in another place or in none: close their place, as
+    /// close does, unless this orchestrator itself runs in it. Then the place stays open, which human is told in a log
+    /// line, only the agents in it end, and run forgets it, so that open has a new one and no later close ends the
+    /// orchestrator. run may have changed whatever is returned, and is the caller's to save.
+    ///
+    /// Errors: an agent of a place left open, now or by an earlier call, still runs, as one that itself runs this
+    /// orchestrator does: the run must start no turn, which that agent would be given in the old place, until it has
+    /// exited. The backend cannot tell whether an agent runs, or whether the orchestrator is in the run's place; run is
+    /// then unchanged in the latter case. A place that could not be closed is only logged, as close's.
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> Result<(), AgentError>;
 
     /// The record of the role's next agent, which the caller fills in and saves before Agents::start starts it: in
     /// harness, and placed where it will run (herdr: its name and pane, the role's old pane if it survives, else a new
@@ -189,6 +214,20 @@ pub trait Agents: RunPlaces {
 
     /// The role's agent as it runs now; None when it has exited, or the role has none.
     fn find(&self, run: &RunState, role: &str) -> Result<Option<Seen>, AgentError>;
+
+    /// How the role's agent, whose activity find has just given, stands to its usage limit now. host is where the
+    /// harness keeps its session log. ACP: Claude's and Codex's limits; a log that cannot be read is logged, and leaves
+    /// the limit's reset unknown; an agent whose error proves to be no usage limit after all is found exited from then
+    /// on, as after any other error (find). herdr: Claude's limits, by its session log alone, which is read only while
+    /// the agent is idle; without one that can be read, the agent is Clear, and nothing is logged. Errors: the
+    /// backend fails.
+    fn usage_limit(
+        &self,
+        run: &RunState,
+        host: &dyn Host,
+        role: &str,
+        activity: Activity,
+    ) -> Result<LimitStanding, AgentError>;
 
     /// Send the role's agent text as a prompt, without waiting for it to be taken; false when the backend finds that it
     /// has exited. Errors: Failed for text the backend cannot send (herdr: one that starts like a long option).

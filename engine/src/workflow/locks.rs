@@ -12,11 +12,15 @@ use crate::json::Object;
 use crate::paths::{file_name, split_extension};
 use crate::pipeline::Step;
 use crate::prompts::Prompt;
-use crate::state::{locks_prefix, Restored};
+use crate::run_refs::shared_with;
+use crate::state::Restored;
 
 impl Workflow<'_> {
     /// After the editing step's turn in round n: restore the files other steps locked that the turn changed, then lock
-    /// the step's own files if it locks them. A resume before the run moves on does it again, harmlessly.
+    /// the step's own files if it locks them: those that differ from where the run's work starts
+    /// (RunState::work_start). So never one that only commits from before the work changed, but for a run whose start
+    /// commit a resume moved to its base (Workflow::take_owed_base): there, the files that commits of the interview
+    /// changed are locked too. A resume before the run moves on does it again, harmlessly.
     ///
     /// Errors: git fails, saving fails, or the step locks before the run has a base, which goto rules out.
     pub(super) fn hold_locks(&mut self, step: &Step, n: u32) -> Outcome<()> {
@@ -37,10 +41,10 @@ impl Workflow<'_> {
             ));
         }
         if step.locks {
-            let Some(base) = self.state.base.clone() else {
+            let Some(start) = self.state.work_start().map(str::to_string) else {
                 return Err(Stopped::Failed(OrchestratorError("a lock before the run has a base".into())));
             };
-            let locked = self.host.lock(&work_dir, &base, &self.state.lock_ref(&step.id))?;
+            let locked = self.host.lock(&work_dir, &start, &self.state.lock_ref(&step.id))?;
             let count = locked.len();
             self.state.locked.insert(step.id.clone(), locked);
             self.save()?;
@@ -72,15 +76,23 @@ impl Workflow<'_> {
         Ok(Some(record))
     }
 
-    /// At the run's end in done, delete the refs of its locked files; a failure is only logged. Its rounds' snapshots
-    /// stay, for the Changes tab, until the run is closed (crate::state::refs_prefix).
+    /// At the run's end in done, delete the refs of its locked files, unless another run shares them (shared_with),
+    /// which is logged; a failure is only logged too. Its rounds' snapshots stay, for the Changes tab, until the run is
+    /// closed (RunState::refs_prefix).
     pub(super) fn clean_up_locks(&self) {
         let s = &self.state;
         if s.locked.is_empty() {
             return;
         }
-        let prefix = locks_prefix(&s.run_id);
-        if let Err(e) = self.host.delete_refs(&s.cwd, &prefix) {
+        let prefix = s.locks_prefix();
+        let deleted = shared_with(self.host, &s.cwd, s, &[]).and_then(|shared| match shared {
+            Some(why) => {
+                self.human.log(&format!("kept the refs under {prefix}: {why}"));
+                Ok(())
+            }
+            None => self.host.delete_refs(&s.cwd, &prefix).map(drop),
+        });
+        if let Err(e) = deleted {
             self.human.log(&format!("could not delete the refs under {prefix}: {e}"));
         }
     }

@@ -8,10 +8,13 @@ use crate::error::OrchestratorError;
 use crate::harness::Adapter;
 use crate::harness::{AcpProgram, Harness, HARNESSES};
 use crate::herdr::ProcessHerdr;
-use crate::host::{checked, decoded, without_credentials, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
+use crate::host::{checked, decoded, Completed, ExecError, Host, ProcessHost, DEFAULT_TIMEOUT};
 use crate::local_gate::{self, ProjectRelease};
+use crate::origin_urls::url_shown;
 use std::cmp::Ordering;
 use std::ffi::OsString;
+
+mod codex_hook;
 
 /// The oldest herdr a run works with, by the numbers its --version prints.
 pub const HERDR_MIN_VERSION: [u64; 2] = [0, 9];
@@ -109,11 +112,11 @@ pub fn report_checks(checks: &[Check], say: &dyn Fn(&str)) -> i32 {
     }
 }
 
-/// Print check_setup's checks where the agents run, this machine or the herdr machine target names, and of the
-/// project at its cwd when it has one, as report_checks does; then, with setup_gate, set the project up for the local
-/// quality gate there (local_gate::set_up), pinned at pin_gate's version when given, the current directory standing
-/// for a cwd not given, printing a line for each file written or kept, one for each of init's notes
-/// (SetUpReport::notes) and that a run's gate reads the files once committed. Returns report_checks' exit status.
+/// Print check_setup's checks where the agents run, this machine or the herdr machine target names, and of the project
+/// at its cwd when it has one, as report_checks does; then, with setup_gate, set the project up for the local quality
+/// gate there (local_gate::set_up), pinned at pin_gate's version when given, the current directory standing for a cwd
+/// not given, printing a line for each file written or kept, one for each of init's notes (SetUpReport::notes) and that
+/// a run's gate reads the files once they are committed and on the base branch. Returns report_checks' exit status.
 /// Errors: the setup fails, as for a cwd in no git checkout, after the checks are printed; the interrupt, once local's
 /// is raised, for which nothing more is printed.
 pub(super) fn doctor_command(
@@ -154,14 +157,16 @@ pub(super) fn doctor_command(
     for note in &set_up.notes {
         say(&format!("{:<8}{note}", "note"));
     }
-    say("--quality-gate local reads these from a run's base commit: commit them for a run to be judged by them.");
+    say("--quality-gate local reads these from a run's base commit: commit them, and push them to the base branch, for a \
+         run to be judged by them.");
     Ok(status)
 }
 
 /// A Check of each thing a run needs, in this order: herdr, reaching herdr, with herdr's machine herdr on that machine,
 /// the shell herdr's panes start (crate::herdr::pane_shell), each harness's CLI, offering the flags a run may start it
-/// with (takes_its_flags), and herdr integration, git, gh, gitleaks, with cwd the project's git checkout, its
-/// origin and whether that is on GitHub, and the local quality gate, with the release that judges the project.
+/// with (takes_its_flags), and herdr integration, and after Codex's, where it has both, whether it trusts the hook the
+/// integration adds (codex_hook), then git, gh, gitleaks, with cwd the project's git checkout, its origin and whether
+/// that is on GitHub, and the local quality gate, with the release that judges the project.
 ///
 /// host runs commands on this machine, where the orchestrator runs and whose herdr a run drives. Without a machine the
 /// agents run here too, and herdr is reached from a herdr pane, which in_herdr_pane says this process is in. With one,
@@ -170,9 +175,10 @@ pub(super) fn doctor_command(
 /// run, a leading ~ meaning the home directory there, as for a run; without it the project is not checked.
 ///
 /// Only reads: it installs, logs in and writes nothing, but for the local quality gate's cache directory, which the
-/// check of the gate makes as a run's preflight does. A check that fails, or cannot run or times out, has ok false
-/// and the error as its detail. A check that needs an earlier one that failed is skipped: ok false, with a detail
-/// naming that one. So one failure does not stop the rest, and nothing is an error.
+/// check of the gate makes as a run's preflight does, and what Codex writes of its own when it is asked about the hook.
+/// A check that fails, or cannot run or times out, has ok false and the error as its detail. A check that needs an
+/// earlier one that failed is skipped: ok false, with a detail naming that one. So one failure does not stop the rest,
+/// and nothing is an error.
 pub fn check_setup(host: &ProcessHost, herdr: &ProcessHerdr, cwd: Option<&str>, in_herdr_pane: bool) -> Vec<Check> {
     let mut checks: Vec<Check> = Vec::new();
     let install_herdr =
@@ -202,15 +208,25 @@ pub fn check_setup(host: &ProcessHost, herdr: &ProcessHerdr, cwd: Option<&str>, 
         let Harness { kind, integration, .. } = h;
         let (level, note) = harness_level(kind);
         let fix = format!("install the {kind} CLI where the agents run");
+        // Whether the CLI is there, also when its check fails for a flag.
+        let mut installed = false;
         check(&mut checks, &format!("{kind} CLI"), level, &fix, on_machine.as_ref(), &note, &mut || {
             let path = on_path(agents, kind)?;
+            installed = true;
             takes_its_flags(agents, h)?;
             Ok(path)
         });
         let fix = format!("herdr integration install {integration}");
-        check(&mut checks, &format!("{kind} integration"), level, &fix, Some(&found), &note, &mut || {
-            integrations.current(integration)
-        });
+        let integrated =
+            check(&mut checks, &format!("{kind} integration"), level, &fix, Some(&found), &note, &mut || {
+                integrations.current(integration)
+            });
+        // Of the harnesses, only Codex asks about a hook, and herdr reports it idle while it does.
+        if *kind == "codex" && installed && integrated.ok {
+            check(&mut checks, "codex hook", level, "", None, &note, &mut || {
+                codex_hook::herdr_hook_trusted(agents, cwd)
+            });
+        }
     }
     check_tools(&mut checks, agents, on_machine.as_ref(), cwd);
     checks
@@ -319,11 +335,12 @@ fn check_tools(checks: &mut Vec<Check>, agents: &ProcessHost, on_machine: Option
         let checkout =
             check(checks, "git checkout", Level::NeededForPr, fix, Some(&git), "", &mut || top_level(agents, cwd));
         let fix = format!("git remote add {REMOTE} <url>");
-        // Origin's URL with any credential in it, which no check shows; empty until its check reads it.
+        // Origin's URL as git gives it, with any login in it, so shown by url_shown alone; empty until its check reads
+        // it.
         let mut url = String::new();
         let origin = check(checks, "origin", Level::NeededForPr, &fix, Some(&checkout), "", &mut || {
             url = agents.git(&checkout.detail, &["remote", "get-url", REMOTE])?.trim().to_string();
-            Ok(without_credentials(&url))
+            Ok(url_shown(&url))
         });
         // What a run that opens a pull request checks before its first turn (Workflow::check_origin_on_github).
         let fix = format!("point {REMOTE} at a GitHub repository, or run with --no-pr");
@@ -367,8 +384,9 @@ fn judging_release(host: &dyn Host, top: Option<&str>) -> Probed {
             "a project is judged by octoflow-gate {built_in}, built in, unless its ci/gate.pin pins another"
         ));
     };
-    // A run reads the pin from its base commit, so what doctor tells to do with it counts once committed.
-    let follow = "delete ci/gate.pin, and commit that, to follow it";
+    // A run reads the pin from its base commit, which for a run that is to push
+    // its branch is one origin's base branch holds, so what doctor tells to do with it counts once pushed.
+    let follow = "delete ci/gate.pin, and commit and push that, to follow it";
     let held = |v: &str| format!("the checkout's ci/gate.pin holds its runs at octoflow-gate {v}");
     match local_gate::project_release(host, top)? {
         ProjectRelease::BuiltIn => {
@@ -385,7 +403,7 @@ fn judging_release(host: &dyn Host, top: Option<&str>) -> Probed {
         ProjectRelease::Refused(why) => Err(Unmet::with_fix(
             why,
             "write a `<version> <sha256>` line of 0.7.0 or later, or delete ci/gate.pin to follow the built-in \
-             release, and commit that",
+             release, and commit and push that",
         )),
     }
 }

@@ -7,7 +7,7 @@ GATE: ERROR
 - 52 findings on lines the change added; each is listed below.
 - 51 tests fail; each is listed below.
 
-## Issues on changed lines
+## Issues
 
 1. `f.py:1` HIGH r: m1
 2. `f.py:2` HIGH r: m2
@@ -60,7 +60,7 @@ GATE: ERROR
 49. `f.py:49` HIGH r: m49
 50. `f.py:50` HIGH r: m50
 
-2 more issues on changed lines are not listed; fix the ones above first.
+2 more issues are not listed; fix the ones above first.
 
 ## Findings to weigh
 

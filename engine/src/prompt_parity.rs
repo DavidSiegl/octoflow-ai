@@ -14,7 +14,7 @@ use crate::json::Object;
 use crate::pipeline::{Pipeline, Step};
 use crate::prompts::template;
 use crate::prompts::Prompt;
-use crate::state::RunState;
+use crate::state::{EarlierCommits, RunState};
 use crate::test_support::{recorded_state, recordings};
 use serde_json::Value;
 
@@ -111,7 +111,7 @@ fn placeholder(
         "changes" => CHANGES_REQUESTED.to_string(),
         "proofs_dir" => s.proofs_dir(n),
         "path" => own,
-        "change" => s.change_description(),
+        "change" => s.change_description(EarlierCommits::Unmarked),
         _ => {
             let (_, prefix, other) = p.path_placeholders().into_iter().find(|(x, _, _)| x == name)?;
             match prefix {

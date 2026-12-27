@@ -34,7 +34,8 @@ fn command(argv: &[&str]) -> Command {
 fn saved_on_host(state: RunState) -> (Fixture, String) {
     let host = Rc::new(FakeHost::default());
     let text = state.to_text();
-    host.state().files.insert(format!("{}/state.json", state.dir()), text.clone());
+    // Not state.dir(), which a state with a bad cwd has elsewhere.
+    host.state().files.insert(format!("{}/state.json", run_dir("/proj", &state.run_id)), text.clone());
     host.state().ages.insert(state.run_id.clone(), 10_000);
     (Fixture::on(host, state, vec![]), text)
 }
@@ -64,12 +65,13 @@ fn ran_status(ran: Result<Ran, Stop>, command: &Command) -> i32 {
 }
 
 #[test]
-fn a_resume_of_a_run_whose_branch_or_worktree_git_could_take_for_an_option_is_refused_before_git_gets_it() {
+fn a_resume_of_a_run_whose_branch_or_directory_git_could_take_for_an_option_is_refused_before_git_gets_it() {
     type Set = fn(&mut RunState, Option<String>);
-    let cases: [(&str, Set, &str); 3] = [
+    let cases: [(&str, Set, &str); 4] = [
         ("base_branch", |s, text| s.base_branch = text, "a git branch name"),
         ("branch", |s, text| s.branch = text, "a git branch name"),
         ("worktree", |s, text| s.worktree = text, "an absolute path"),
+        ("cwd", |s, text| s.cwd = text.unwrap_or_default(), "an absolute path"),
     ];
     for (field, set, wanted) in cases {
         let mut state = saved_run("build", 1, &["spec", "build"]);

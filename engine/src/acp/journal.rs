@@ -10,7 +10,7 @@
 //! | `update` | `update`: ACP's `session/update` `params.update`, verbatim |
 //! | `permission` | `request` (Journal::permission's number), `toolCall`, `options`, verbatim from ACP |
 //! | `answered` | `request`, `option` (an optionId, or `cancelled`), `by` (`human` or `stop`) |
-//! | `turn_end` | `stopReason` |
+//! | `turn_end` | `stopReason`: ACP's, or `usage_limit` for a prompt answered with a limit's error, after which the agent goes on |
 //! | `waiting` | `why` (crate::agents::Waiting::name): the run waits on the human's message, until the next `prompt`, `wait_ended` or `exited` |
 //! | `wait_ended` | none: the turn the run waited in is over (crate::agents::Agents::end_human_wait) |
 //! | `exited` | `error`, absent when the agent's process ended without one |

@@ -2,11 +2,13 @@
 //! scripts on the Host's PATH.
 
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 
 use super::saved_runs::parsed_run_states;
 use super::*;
-use crate::constants::{METRICS_FILE, PROOF_COPIES_DIR, SUMMARY_FILE};
+use crate::constants::{GIT_PATHSPEC_ENV, GIT_REPOSITORY_ENV, METRICS_FILE, PROOF_COPIES_DIR, SUMMARY_FILE};
 use crate::interrupt::Interrupt;
 use crate::state::RunState;
 use crate::test_support::{ended, oracle, raise_once_written, until_told, TempDir, HEARS_SIGINT};
@@ -134,7 +136,8 @@ impl Repo {
 /// An ssh played by a script on the Host's PATH: it records each call's arguments, one file per call, NUL-separated,
 /// and runs the command it was given with sh, here, as sshd would run it there. With FAKE_SSH_REFUSES_SHARED set in
 /// the host's environment it fails a call that shares a connection (ControlMaster=auto) as OpenSSH 10.0's client does
-/// when the server refuses the master another session (MaxSessions), running nothing.
+/// when the server refuses the master another session (MaxSessions), running nothing. As sshd, it hands on none of
+/// what a ProcessHost sets for git in ssh's own environment.
 pub(crate) struct FakeSsh {
     /// Holds bin/, whose ssh is the fake and whose other tools the remote host finds first on PATH.
     pub dir: TempDir,
@@ -153,7 +156,7 @@ impl FakeSsh {
              for a in \"$@\"; do printf '%s\\0' \"$a\"; done > \"$d/$n\"\n\
              case \"$*\" in *ControlMaster=auto*) if [ -n \"$FAKE_SSH_REFUSES_SHARED\" ]; then\n\
              echo 'mux_client_request_session: session request failed: Session open refused by peer' >&2; exit 255; fi;; esac\n\
-             eval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
+             unset GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE\neval \"last=\\${$#}\"\nexec sh -c \"$last\"\n",
         );
         let host = ProcessHost::in_environment(environment(Some(&bin), set).into_iter(), &Interrupt::new())
             .over_ssh("remote-host");
@@ -173,10 +176,58 @@ impl FakeSsh {
             .collect()
     }
 
+    /// The remote command of the last call as the Host was given it: without the env that every one starts with, and
+    /// what a git command has besides (TRUE_PARENTS).
+    fn last_command(&self) -> String {
+        let command = self.last().pop().expect("a command");
+        let settings = "env GIT_NO_REPLACE_OBJECTS=1 ";
+        let command = command.strip_prefix(settings).unwrap_or_else(|| panic!("{command}"));
+        let of_git = "GIT_GRAFT_FILE=/dev/null/grafts git -c core.commitGraph=false \
+                      -c pack.useBitmaps=false -c gc.auto=0 -c maintenance.auto=false ";
+        command.strip_prefix(of_git).map_or(command.to_string(), |args| format!("git {args}"))
+    }
+
     /// The arguments of the last call.
     fn last(&self) -> Vec<String> {
         self.calls().pop().expect("ssh was called")
     }
+}
+
+/// An HTTP server on this machine that asks for a login and refuses each, by its `host:port`. It answers until the
+/// tests' process ends.
+pub(crate) fn refusing_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = listener.local_addr().expect("its address").to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a connection");
+            let mut lines = BufReader::new(stream.try_clone().expect("the connection")).lines();
+            while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+            let refused = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                           Content-Length: 0\r\nConnection: close\r\n\r\n";
+            // A git that hung up has its answer.
+            let _ = stream.write_all(refused.as_bytes());
+        }
+    });
+    address
+}
+
+/// A Host on this machine whose git asks no one for a login, and has for ssh a script, written into bin, that refuses
+/// each as OpenSSH does, naming the login and the host.
+pub(crate) fn host_refused_by_ssh(bin: &str) -> ProcessHost {
+    let ssh = "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\nwhile [ $# -gt 2 ]; do shift; done\n\
+               echo \"$1: Permission denied (publickey,password).\" >&2\nexit 255\n";
+    tool(bin, "ssh", ssh);
+    let set = [
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_ASKPASS", ""),
+        ("SSH_ASKPASS", ""),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "credential.helper"),
+        ("GIT_CONFIG_VALUE_0", ""),
+        ("no_proxy", "127.0.0.1"),
+    ];
+    ProcessHost::in_environment(environment(Some(bin), &set).into_iter(), &Interrupt::new())
 }
 
 /// ["ssh", "-o", "BatchMode=yes"], the start of every command over SSH, before the sharing options.
@@ -443,6 +494,32 @@ fn github_repository_passes_no_credential_in_a_commands_arguments() {
 }
 
 #[test]
+fn github_repository_shows_no_login_that_gh_quotes() {
+    let ssh = FakeSsh::new(&[]);
+    for (status, url) in [(1, "https://user:s3cret/r.git"), (4, "https://s3cret@github.com/o/r.git")] {
+        let gh =
+            format!("#!/bin/sh\necho \"error connecting to $(git config remote.origin.url)\" >&2; exit {status}\n");
+        tool(&ssh.dir.join("bin"), "gh", &gh);
+        let e = OrchestratorError::from(ssh.host.github_repository(url).unwrap_err()).0;
+        assert!(
+            e.contains("error connecting to; ") && e.contains("the rest is left out") && !e.contains("s3cret"),
+            "{e}"
+        );
+    }
+}
+
+/// git applies the settings to the URL once more in the repository made for gh.
+#[test]
+fn github_repository_shows_no_login_that_a_setting_makes_of_the_url() {
+    let settings = TempDir::new();
+    put(&settings.join("gitconfig"), "[url \"https://user:\"]\n\tinsteadOf = a:\n");
+    let ssh = FakeSsh::new(&[("GIT_CONFIG_GLOBAL", &settings.join("gitconfig"))]);
+    tool(&ssh.dir.join("bin"), "gh", "#!/bin/sh\necho \"error connecting to $(git remote -v)\" >&2; exit 1\n");
+    let e = OrchestratorError::from(ssh.host.github_repository("a:s3cret/r.git").unwrap_err()).0;
+    assert!(e.contains("error connecting to; the rest is left out") && !e.contains("s3cret"), "{e}");
+}
+
+#[test]
 fn github_repository_tells_a_lookup_without_an_answer_from_a_gh_that_cannot_give_one() {
     let ssh = FakeSsh::new(&[]);
     let bin = ssh.dir.join("bin");
@@ -464,20 +541,6 @@ fn github_repository_tells_a_lookup_without_an_answer_from_a_gh_that_cannot_give
         matches!(&e, GhError::Unusable(e) if e.0.ends_with("run gh auth login") && !e.0.contains(ORIGIN_LOOKUP_FAILED)),
         "{e:?}"
     );
-}
-
-#[test]
-fn without_credentials_leaves_out_what_stands_before_the_host() {
-    for (url, shown) in [
-        ("https://x-access-token:t0k@github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://u:p@ss@github.com/o/r.git", "https://github.com/o/r.git"),
-        ("https://t0k@github.com", "https://github.com"),
-        ("https://github.com/o/r@v1.git", "https://github.com/o/r@v1.git"),
-        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
-        ("/srv/origin.git", "/srv/origin.git"),
-    ] {
-        assert_eq!(without_credentials(url), shown);
-    }
 }
 
 #[test]
@@ -780,7 +843,7 @@ fn now_and_mtime_over_ssh() {
     set_mtime(&path, 1_791_000_000);
     let ssh = FakeSsh::new(&[]);
     assert!(ssh.host.now().unwrap() > 1_700_000_000);
-    assert_eq!(ssh.last()[ssh.last().len() - 1], "date +%s");
+    assert_eq!(ssh.last_command(), "date +%s");
     assert_eq!(ssh.host.mtime(&path).unwrap(), 1_791_000_000);
     let argv = ssh.last();
     assert_eq!(argv[argv.len() - 2], "remote-host");
@@ -806,8 +869,7 @@ fn rename_over_ssh() {
     put(&from, "x");
     let ssh = FakeSsh::new(&[]);
     ssh.host.rename(&from, &to).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("mv -f -- {from} '{to}'"));
+    assert_eq!(ssh.last_command(), format!("mv -f -- {from} '{to}'"));
     assert_eq!(read(&to), "x");
 }
 
@@ -822,8 +884,7 @@ fn remove_deletes_a_file_and_leaves_a_missing_one_alone() {
     host.remove(&path).unwrap();
     let ssh = FakeSsh::new(&[]);
     ssh.host.remove(&path).unwrap();
-    let argv = ssh.last();
-    assert_eq!(argv[argv.len() - 1], format!("rm -f -- {path}"));
+    assert_eq!(ssh.last_command(), format!("rm -f -- {path}"));
 }
 
 #[test]
@@ -1046,32 +1107,111 @@ fn no_command_starts_while_the_ctrl_c_is_pending() {
 
 // -- The environment a command gets ----------------------------------------------------------------------------------
 
-/// The engine's environment with git's pathspec switches and KEEP_ME set.
-pub(crate) fn with_pathspec_switches() -> Vec<(&'static str, &'static str)> {
+/// The engine's environment with git's pathspec switches, the variables that name another repository and KEEP_ME set.
+pub(crate) fn with_git_variables() -> Vec<(&'static str, &'static str)> {
     let mut set: Vec<(&str, &str)> = vec![("KEEP_ME", "1")];
-    set.extend(crate::constants::GIT_PATHSPEC_ENV.iter().map(|k| (*k, "1")));
+    set.extend(GIT_PATHSPEC_ENV.iter().map(|k| (*k, "1")));
+    set.extend(GIT_REPOSITORY_ENV.iter().map(|k| (*k, "/elsewhere")));
     set
 }
 
-/// Panics unless env, the output of `env`, keeps KEEP_ME and holds none of the switches.
+/// Panics unless env, the output of `env`, keeps KEEP_ME, holds none of those variables, and has git ignore
+/// replacements.
 pub(crate) fn assert_scrubbed(env: &str) {
     assert!(env.lines().any(|l| l == "KEEP_ME=1"), "{env}");
-    for k in crate::constants::GIT_PATHSPEC_ENV {
+    for k in GIT_PATHSPEC_ENV.iter().chain(&GIT_REPOSITORY_ENV) {
         assert!(!env.lines().any(|l| l.starts_with(&format!("{k}="))), "{k} reached the process");
     }
+    assert!(env.lines().any(|l| l == "GIT_NO_REPLACE_OBJECTS=1"), "{env}");
 }
 
 #[test]
-fn a_real_process_sees_no_pathspec_switches() {
-    let host = ProcessHost::in_environment(environment(None, &with_pathspec_switches()).into_iter(), &Interrupt::new());
+fn a_real_process_sees_no_pathspec_switches_and_no_other_repository() {
+    let host = ProcessHost::in_environment(environment(None, &with_git_variables()).into_iter(), &Interrupt::new());
     assert_scrubbed(&host.check(&["env"], None, 60).unwrap());
 }
 
 #[test]
-fn host_commands_over_ssh_get_no_pathspec_switches() {
+fn host_commands_over_ssh_get_no_pathspec_switches_and_no_other_repository() {
     // The fake ssh runs the command here, so env shows what ssh itself was started with.
-    let ssh = FakeSsh::new(&with_pathspec_switches());
+    let ssh = FakeSsh::new(&with_git_variables());
     assert_scrubbed(&ssh.host.check(&["env"], None, 60).unwrap());
+}
+
+#[test]
+fn every_git_reads_a_commit_as_it_was_made_here_and_over_ssh() {
+    let mut r = Repo::new(&[("a.txt", "one\n")]);
+    let first = r.base().to_string();
+    let second = r.commit(&[("a.txt", "two\n")], "second");
+    let third = r.commit(&[("a.txt", "three\n")], "third");
+    let orphan = r.git(&["commit-tree", "-m", "orphan", &format!("{first}^{{tree}}")]);
+    r.git(&["replace", &second, orphan.trim()]);
+    // Nor by the parents a grafts file gives it, where the engine starts git itself.
+    let grafts = format!("{}/.git/info/grafts", r.path);
+    put(&grafts, &format!("{third}\n"));
+    // Nor where the user's own environment says otherwise.
+    let set = [("GIT_NO_REPLACE_OBJECTS", "0"), ("GIT_GRAFT_FILE", grafts.as_str())];
+    r.host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    let ssh = FakeSsh::new(&set);
+    for host in [&r.host, &ssh.host] {
+        assert_eq!(host.file_at(&r.path, &second, "a.txt").unwrap().as_deref(), Some(&b"two\n"[..]));
+        assert!(host.is_ancestor(&r.path, &first, &third).unwrap());
+        assert_eq!(host.git(&r.path, &["log", "--format=%s", &third]).unwrap(), "third\nsecond\nbase\n");
+        // A git a script starts, which may be one that starts a gc, goes by the grafts file.
+        let script = "git -C \"$1\" log --format=%s \"$2\" 2>/dev/null; git -C \"$1\" log --format=%s \"$3\"";
+        let log = host.check(&["sh", "-c", script, "_", &r.path, &third, &second], None, DEFAULT_TIMEOUT).unwrap();
+        assert_eq!(log, "third\nsecond\nbase\n");
+    }
+}
+
+#[test]
+fn no_git_of_the_engines_own_starts_a_gc() {
+    let c = Clones::new();
+    for (key, value) in [("gc.auto", "1"), ("gc.autoPackLimit", "1"), ("gc.autoDetach", "false")] {
+        c.sh(&["git", "-C", &c.a, "config", key, value]);
+    }
+    let packs = || std::fs::read_dir(format!("{}/.git/objects/pack", c.a)).unwrap().map(|e| e.unwrap().path());
+    let count = || packs().filter(|p| p.extension().is_some_and(|x| x == "pack")).count();
+    for name in ["one", "two"] {
+        c.commit(&c.a, name, name);
+        c.sh(&["git", "-C", &c.a, "repack", "--quiet"]);
+    }
+    let due = count();
+    assert!(due > 1);
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "-c", "side"]);
+    c.commit(&c.a, "three", "three");
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    c.sh(&["git", "-C", &c.a, "merge", "--quiet", "--no-ff", "--no-edit", "side"]);
+    c.sh(&["git", "-C", &c.a, "push", "--quiet", "origin", "main"]);
+    assert_eq!(count(), due);
+    // It was due: the user's own commit starts it.
+    let commit = "cd \"$1\" && git commit --quiet --allow-empty -m mine";
+    c.sh(&["sh", "-c", commit, "_", &c.a]);
+    assert_eq!(count(), 1);
+}
+
+#[test]
+fn a_fetch_keeps_the_history_only_a_grafts_file_joins_to_the_clones() {
+    let c = Clones::new();
+    let old = c.sh(&["git", "-C", &c.a, "commit-tree", "-m", "old", "HEAD^{tree}"]).trim().to_string();
+    let root = c.sh(&["git", "-C", &c.a, "rev-list", "--max-parents=0", "HEAD"]).trim().to_string();
+    put(&format!("{}/.git/info/grafts", c.a), &format!("{root} {old}\n"));
+    // Due for the gc that a fetch starts, at once and here.
+    for (key, value) in [("gc.autoPackLimit", "1"), ("gc.pruneExpire", "now"), ("gc.autoDetach", "false")] {
+        c.sh(&["git", "-C", &c.a, "config", key, value]);
+    }
+    for name in ["one", "two"] {
+        c.commit(&c.a, name, name);
+        c.sh(&["git", "-C", &c.a, "repack", "--quiet"]);
+    }
+    let packs = || std::fs::read_dir(format!("{}/.git/objects/pack", c.a)).unwrap().map(|e| e.unwrap().path());
+    let count = || packs().filter(|p| p.extension().is_some_and(|x| x == "pack")).count();
+    assert!(count() > 1);
+    c.host.fetch(&c.a, "main").unwrap();
+    assert_eq!(count(), 1, "the fetch started no gc");
+    // As the user's git reads it, not the engine's.
+    let log = c.sh(&["sh", "-c", "git -C \"$1\" log --format=%s HEAD", "_", &c.a]);
+    assert!(log.ends_with("old\n"), "{log}");
 }
 
 // -- Atomic writes, a run's files and the session logs ---------------------------------------------------------------
@@ -1452,13 +1592,44 @@ fn session_log_finds_the_file_under_home() {
     let home = TempDir::new();
     put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "log\n");
     put(&home.join(".pi/agent/sessions/x/2026_s-1.jsonl"), "pi\n");
-    let host = ProcessHost::in_environment(environment(None, &[("HOME", &home.path())]).into_iter(), &Interrupt::new());
-    assert_eq!(host.session_log("claude", "abc-123").unwrap().as_deref(), Some(&b"log\n"[..]));
-    assert_eq!(host.session_log("pi", "s-1").unwrap().as_deref(), Some(&b"pi\n"[..]));
-    assert_eq!(host.session_log("claude", "other").unwrap(), None);
-    assert_eq!(host.session_log("claude", "*").unwrap(), None);
-    assert_eq!(host.session_log("claude", "").unwrap(), None);
-    assert_eq!(host.session_log("codex", "abc-123").unwrap(), None);
+    let host = ProcessHost::in_environment(
+        environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]).into_iter(),
+        &Interrupt::new(),
+    );
+    assert_eq!(host.session_log("claude", "abc-123", None).unwrap().as_deref(), Some(&b"log\n"[..]));
+    assert_eq!(host.session_log("pi", "s-1", None).unwrap().as_deref(), Some(&b"pi\n"[..]));
+    assert_eq!(host.session_log("claude", "other", None).unwrap(), None);
+    assert_eq!(host.session_log("claude", "*", None).unwrap(), None);
+    assert_eq!(host.session_log("claude", "", None).unwrap(), None);
+    assert_eq!(host.session_log("codex", "abc-123", None).unwrap(), None);
+}
+
+#[test]
+fn session_log_given_lines_reads_only_the_file_s_last_ones() {
+    let home = TempDir::new();
+    put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "one\ntwo\nthree\n");
+    let env = environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]);
+    let host = ProcessHost::in_environment(env.into_iter(), &Interrupt::new());
+
+    assert_eq!(host.session_log("claude", "abc-123", Some(2)).unwrap().as_deref(), Some(&b"two\nthree\n"[..]));
+    assert_eq!(host.session_log("claude", "abc-123", Some(9)).unwrap().as_deref(), Some(&b"one\ntwo\nthree\n"[..]));
+    assert_eq!(host.session_log("claude", "other", Some(2)).unwrap(), None);
+}
+
+#[test]
+fn session_log_finds_claude_s_file_under_its_config_dir_else_under_home() {
+    let (home, config) = (TempDir::new(), TempDir::new());
+    let config = config.join("a dir");
+    put(&home.join(".claude/projects/-proj/abc-123.jsonl"), "home\n");
+    put(&format!("{config}/projects/-proj/abc-123.jsonl"), "config\n");
+    let log = |dir: &str| {
+        let env = environment(None, &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", dir)]);
+        ProcessHost::in_environment(env.into_iter(), &Interrupt::new()).session_log("claude", "abc-123", None).unwrap()
+    };
+    assert_eq!(log(&config).as_deref(), Some(&b"config\n"[..]));
+    assert_eq!(log("").as_deref(), Some(&b"home\n"[..]));
+    // Set for the orchestrator but not for the agent, as in a run in herdr.
+    assert_eq!(log(&format!("{config}/other")).as_deref(), Some(&b"home\n"[..]));
 }
 
 #[test]
@@ -1469,10 +1640,10 @@ fn a_session_log_removed_between_its_test_and_its_read_is_missing() {
     let bin = TempDir::new();
     tool_that_loses(&bin.path(), "cat", ".claude/projects/-proj/abc-123.jsonl");
     let host = ProcessHost::in_environment(
-        environment(Some(&bin.path()), &[("HOME", &home.path())]).into_iter(),
+        environment(Some(&bin.path()), &[("HOME", &home.path()), ("CLAUDE_CONFIG_DIR", "")]).into_iter(),
         &Interrupt::new(),
     );
-    assert_eq!(host.session_log("claude", "abc-123").unwrap(), None);
+    assert_eq!(host.session_log("claude", "abc-123", None).unwrap(), None);
 }
 
 #[test]
@@ -2498,7 +2669,18 @@ impl Clones {
 
     /// Host::merge_upstream in cwd of origin's main, fetched first.
     fn merge_main(&self, cwd: &str) -> Result<UpstreamMerge, OrchestratorError> {
-        self.host.merge_upstream(cwd, &self.host.fetch(cwd, "main")?)
+        self.host.merge_upstream(cwd, "main", &self.host.fetch(cwd, "main")?)
+    }
+
+    /// Names git could take for origin's branch: a tag and a local branch named origin/<branch> in a, and a tag named
+    /// branch on origin, all at a new commit on top of a's HEAD that no branch of origin's holds.
+    fn impostors(&self, branch: &str) {
+        self.sh(&["git", "-C", &self.a, "switch", "--quiet", "--detach"]);
+        let commit = self.commit(&self.a, "impostor.py", branch);
+        self.sh(&["git", "-C", &self.a, "switch", "--quiet", "-"]);
+        self.sh(&["git", "-C", &self.a, "tag", &format!("origin/{branch}"), &commit]);
+        self.sh(&["git", "-C", &self.a, "branch", "--quiet", "--no-track", &format!("origin/{branch}"), &commit]);
+        self.sh(&["git", "-C", &self.a, "push", "--quiet", "origin", &format!("{commit}:refs/tags/{branch}")]);
     }
 
     fn feature_branch(&self) -> String {
@@ -2601,6 +2783,31 @@ fn fast_forward_moves_the_base_to_origins() {
 }
 
 #[test]
+fn a_fetch_gives_origins_branch_whatever_else_has_its_name_and_brings_no_tags() {
+    let c = Clones::new();
+    c.impostors("main");
+    c.sh(&["git", "-C", &c.b, "tag", "v1"]);
+    c.sh(&["git", "-C", &c.b, "push", "--quiet", "origin", "v1"]);
+    let upstream = c.push_from_b("lib.py", "new\n");
+    let tracked = || c.sh(&["git", "-C", &c.a, "rev-parse", &tracking_ref("main")]).trim().to_string();
+    assert_eq!((c.host.fetch(&c.a, "main").unwrap(), tracked()), (upstream.clone(), upstream.clone()));
+    assert_eq!(c.sh(&["git", "-C", &c.a, "tag"]), "origin/main\n");
+    // A clone set up to fetch another branch alone.
+    c.sh(&["git", "-C", &c.a, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other"]);
+    let upstream = c.push_from_b("lib.py", "newer\n");
+    assert_eq!((c.host.fetch(&c.a, "main").unwrap(), tracked()), (upstream.clone(), upstream));
+}
+
+#[test]
+fn fast_forward_takes_origins_branch_whatever_else_has_its_name() {
+    let c = Clones::new();
+    c.impostors("main");
+    let upstream = c.push_from_b("lib.py", "new\n");
+    c.host.fast_forward(&c.a, "main").unwrap();
+    assert_eq!(c.head(&c.a), upstream);
+}
+
+#[test]
 fn fast_forward_leaves_a_base_ahead_of_origin() {
     let c = Clones::new();
     let ahead = c.commit(&c.a, "local.py", "mine\n");
@@ -2615,9 +2822,7 @@ fn fast_forward_refuses_a_diverged_base() {
     let mine = c.commit(&c.a, "local.py", "mine\n");
     let e = c.host.fast_forward(&c.a, "main").unwrap_err();
     assert!(
-        e.0.starts_with(
-            "main has diverged from origin/main; reconcile it first. git merge --ff-only --quiet origin/main failed"
-        ),
+        e.0.starts_with("main has diverged from origin/main; reconcile it first. git merge --ff-only --quiet "),
         "{e}"
     );
     assert_eq!(c.head(&c.a), mine);
@@ -2637,7 +2842,11 @@ fn fast_forward_that_cannot_merge_a_base_behind_says_so() {
 fn fetch_of_a_branch_origin_lacks() {
     let c = Clones::new();
     let e = c.host.fast_forward(&c.a, "develop").unwrap_err();
-    let said = format!("could not fetch develop from origin: git -C {} fetch --quiet origin develop failed", c.a);
+    let said = format!(
+        "could not fetch develop from origin: git -C {} fetch --quiet --no-tags origin \
+         +refs/heads/develop:refs/remotes/origin/develop failed",
+        c.a
+    );
     assert!(e.0.starts_with(&said), "{e}");
 }
 
@@ -2646,8 +2855,8 @@ fn fetch_killed_for_running_past_its_time_names_the_git_command() {
     let host = crate::host::fake::FakeHost::default();
     host.state().fetch_hangs_left = 1;
     let e = host.fetch("/proj", "main").unwrap_err();
-    let said =
-        "could not fetch main from origin: git -C /proj fetch --quiet origin main: origin did not answer within \
+    let said = "could not fetch main from origin: git -C /proj fetch --quiet --no-tags origin \
+                +refs/heads/main:refs/remotes/origin/main: origin did not answer within \
                 300 seconds";
     assert_eq!(e.0, said);
 }
@@ -2722,6 +2931,31 @@ fn merge_of_a_moved_base_is_a_merge_commit() {
 }
 
 #[test]
+fn a_merge_takes_origins_branch_whatever_else_has_its_name_under_gits_own_message() {
+    for merge_log in ["false", "true"] {
+        let c = Clones::new();
+        c.sh(&["git", "-C", &c.a, "config", "merge.log", merge_log]);
+        let mine = c.feature_branch();
+        // Another author than the merge's, whom git credits in a comment beside what merge.log lists.
+        c.sh(&["git", "-C", &c.b, "config", "user.name", "another"]);
+        let upstream = c.push_from_b("lib.py", "new\n");
+        let message = || c.sh(&["git", "-C", &c.a, "log", "-1", "--format=%B"]);
+        c.sh(&["git", "-C", &c.a, "fetch", "--quiet", "origin"]);
+        c.sh(&["git", "-C", &c.a, "merge", "--quiet", "--no-edit", "origin/main"]);
+        let gits = message();
+        assert!(gits.starts_with("Merge remote-tracking branch 'origin/main' into feature\n"), "{gits}");
+        c.sh(&["git", "-C", &c.a, "reset", "--quiet", "--hard", &mine]);
+        c.impostors("main");
+
+        let merge = c.merge_main(&c.a).unwrap();
+
+        assert_eq!(merge, UpstreamMerge { conflicts: vec![], merged: Some(upstream.clone()) });
+        assert_eq!(c.sh(&["git", "-C", &c.a, "rev-parse", "HEAD^2"]).trim(), upstream);
+        assert_eq!(message(), gits, "merge.log {merge_log}");
+    }
+}
+
+#[test]
 fn merge_is_skipped_when_the_base_is_in_head() {
     let c = Clones::new();
     c.feature_branch();
@@ -2741,6 +2975,9 @@ fn a_conflicting_pull_request_names_the_files_its_branches_conflict_in() {
     c.push_from_b("app.py", "one\ntheirs\n");
     c.push_from_b("lib.py", "theirs\n");
     c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    // Neither conflicts with the other's branch.
+    c.impostors("main");
+    c.impostors("feature");
     let main = c.head(&c.a);
     let bin = TempDir::new();
     fake_gh(&bin.path());
@@ -2822,12 +3059,12 @@ fn a_conflicting_start_merge_stays_in_progress_and_is_taken_up_again() {
     c.push_from_b("app.py", "one\ntheirs\n");
     c.push_from_b("lib.py", "theirs\n");
     let upstream = c.host.fetch(&c.a, "main").unwrap();
-    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
+    assert_eq!(c.host.start_merge(&c.a, "main", &upstream).unwrap(), ["app.py", "lib.py"]);
     assert!(c.host.merging(&c.a).unwrap());
     // One file resolved and staged: a second call merges nothing anew and gives the one left.
     c.put("app.py", Some("one\nboth\n"));
     c.sh(&["git", "-C", &c.a, "add", "app.py"]);
-    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["lib.py"]);
+    assert_eq!(c.host.start_merge(&c.a, "main", &upstream).unwrap(), ["lib.py"]);
     assert_eq!(c.head(&c.a), mine);
     assert!(c.host.abort_merge(&c.a).unwrap());
     assert!(!c.host.merging(&c.a).unwrap());
@@ -2845,7 +3082,7 @@ fn staged_conflict_markers_are_those_a_resolution_left_and_not_a_sides() {
     // A row of seven = that main brings in cleanly is the document's, not a marker left.
     c.push_from_b("notes.md", "Title\n=======\n");
     let upstream = c.host.fetch(&c.a, "main").unwrap();
-    assert_eq!(c.host.start_merge(&c.a, &upstream).unwrap(), ["app.py", "lib.py"]);
+    assert_eq!(c.host.start_merge(&c.a, "main", &upstream).unwrap(), ["app.py", "lib.py"]);
     let add_all = || c.sh(&["git", "-C", &c.a, "add", "--all"]);
     add_all();
     assert_eq!(markers(&["HEAD", "MERGE_HEAD"]), ["app.py", "lib.py"]);
@@ -2907,6 +3144,29 @@ fn add_branch_worktree_brings_the_branch_to_origins() {
 }
 
 #[test]
+fn add_branch_worktree_takes_origins_branch_whatever_else_has_its_name() {
+    let c = Clones::new();
+    let (first, branch) = (c.pushed_run_branch(), "orchestrator/x-a1b2c3");
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", branch]);
+    c.impostors(branch);
+    c.sh(&["git", "-C", &c.a, "switch", "--quiet", "main"]);
+    c.sh(&["git", "-C", &c.b, "fetch", "--quiet", "origin", &format!("refs/heads/{branch}")]);
+    c.sh(&["git", "-C", &c.b, "switch", "--quiet", "-c", branch, "FETCH_HEAD"]);
+    let pushed = c.commit(&c.b, "y.py", "y\n");
+    c.sh(&["git", "-C", &c.b, "push", "--quiet", "origin", &format!("HEAD:refs/heads/{branch}")]);
+    // The local branch behind origin's, then none.
+    for name in ["behind", "none"] {
+        let tree = format!("{}/{name}", c.dir());
+        c.host.add_branch_worktree(&c.a, &tree, branch).unwrap();
+        assert_eq!(c.head(&tree), pushed, "{name}");
+        assert_eq!(c.host.origin_upstream(&c.a, branch).unwrap().as_deref(), (name == "none").then_some(branch));
+        c.sh(&["git", "-C", &c.a, "worktree", "remove", &tree]);
+        c.sh(&["git", "-C", &c.a, "branch", "--quiet", "-D", branch]);
+    }
+    assert_ne!(first, pushed);
+}
+
+#[test]
 fn a_merge_that_fails_without_a_conflict_raises() {
     let c = Clones::new();
     c.feature_branch();
@@ -2937,6 +3197,16 @@ fn lease_guarded_delete_at_the_expected_commit() {
     c.host.delete_remote_branch_at(&c.a, "orchestrator/x-a1b2c3", &head).unwrap();
     assert_eq!(c.host.remote_branch_commit(&c.a, "orchestrator/x-a1b2c3").unwrap(), None);
     assert_eq!(c.sh(&["git", "-C", &c.a, "for-each-ref", "refs/remotes/origin/orchestrator/"]), "");
+}
+
+#[test]
+fn deleting_a_branch_on_origin_sends_no_tag() {
+    let c = Clones::new();
+    let head = c.pushed_run_branch();
+    c.sh(&["git", "-C", &c.a, "config", "push.followTags", "true"]);
+    c.sh(&["git", "-C", &c.a, "tag", "--annotate", "-m", "mine", "v1", "origin/main"]);
+    c.host.delete_remote_branch_at(&c.a, "orchestrator/x-a1b2c3", &head).unwrap();
+    assert_eq!(c.sh(&["git", "-C", &c.a, "ls-remote", "--tags", "origin"]), "");
 }
 
 #[test]
@@ -3002,9 +3272,47 @@ fn checked_out_branches_of_every_worktree() {
     c.sh(&["git", "-C", &c.a, "worktree", "add", "--quiet", "-b", "orchestrator/y-a1b2c3", &wt]);
     let real = |p: &str| std::fs::canonicalize(p).unwrap().to_str().unwrap().to_string();
     let branches = c.host.checked_out_branches(&c.a).unwrap();
-    let listed: Vec<(&str, &String)> = branches.iter().map(|(k, v)| (k.as_str(), v)).collect();
-    assert_eq!(listed, [("main", &real(&c.a)), ("orchestrator/y-a1b2c3", &real(&wt))]);
+    let listed: Vec<(&str, &Vec<String>)> = branches.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    assert_eq!(listed, [("main", &vec![real(&c.a)]), ("orchestrator/y-a1b2c3", &vec![real(&wt)])]);
     assert_eq!(c.host.checked_out_branches(&wt).unwrap(), branches);
+    // One that two worktrees have checked out names both.
+    let second = format!("{}/second", c.dir());
+    c.sh(&["git", "-C", &c.a, "worktree", "add", "--quiet", "--force", &second, "orchestrator/y-a1b2c3"]);
+    let held = c.host.checked_out_branches(&c.a).unwrap();
+    let mut both = held.get("orchestrator/y-a1b2c3").cloned().unwrap();
+    both.sort();
+    assert_eq!(both, [real(&second), real(&wt)]);
+}
+
+#[test]
+fn the_branches_a_rebase_or_a_bisect_works_on_are_held_by_its_worktree() {
+    let c = Clones::new();
+    let real = std::fs::canonicalize(c.dir()).unwrap().display().to_string();
+    let (rebased, bisected) = (format!("{real}/rebased"), format!("{real}/bisected"));
+    for (tree, branch) in [(&rebased, "under-rebase"), (&bisected, "under-bisect")] {
+        c.sh(&["git", "-C", &c.a, "worktree", "add", "--quiet", "-b", branch, tree]);
+        for text in ["1\n", "2\n"] {
+            put(&format!("{tree}/new.py"), text);
+            c.sh(&["git", "-C", tree, "add", "new.py"]);
+            c.sh(&["git", "-C", tree, "commit", "--quiet", "-m", text]);
+        }
+    }
+    // A rebase stopped at its first commit, and a bisect that has checked a commit out.
+    let stop = "GIT_SEQUENCE_EDITOR='sed -i.bak s/^pick/edit/' git -C \"$1\" rebase --quiet -i HEAD~2 2>/dev/null";
+    c.sh(&["sh", "-c", stop, "_", &rebased]);
+    c.sh(&["git", "-C", &bisected, "bisect", "start", "HEAD", "HEAD~2"]);
+    let held = c.host.checked_out_branches(&c.a).unwrap();
+    for (tree, branch) in [(rebased, "under-rebase"), (bisected, "under-bisect")] {
+        assert_eq!(c.host.checked_out_branch(&tree).unwrap(), None);
+        assert_eq!(held.get(branch), Some(&vec![tree.clone()]));
+        assert_eq!(c.host.gone_worktree_holding(&c.a, branch).unwrap(), None);
+        assert!(c.host.delete_branch(&c.a, branch).unwrap_err().0.contains("cannot delete branch"));
+        // Nor does git delete it once that worktree's directory is gone.
+        std::fs::remove_dir_all(&tree).unwrap();
+        assert_eq!(c.host.checked_out_branches(&c.a).unwrap().get(branch), None);
+        assert_eq!(c.host.gone_worktree_holding(&c.a, branch).unwrap(), Some(tree));
+        assert!(c.host.delete_branch(&c.a, branch).unwrap_err().0.contains("cannot delete branch"));
+    }
 }
 
 #[test]
@@ -3016,7 +3324,15 @@ fn a_worktree_whose_directory_is_gone_holds_no_branch_until_pruned() {
     assert!(!c.host.is_worktree(&c.a, &wt).unwrap());
     assert!(!c.host.checked_out_branches(&c.a).unwrap().contains_key("orchestrator/y-a1b2c3"));
     assert!(c.host.git(&c.a, &["worktree", "list", "--porcelain"]).unwrap().contains("prunable"));
+    // From a directory below the top too, where git names its own directory relative to it.
+    let below = format!("{}/below", c.a);
+    std::fs::create_dir(&below).unwrap();
+    for cwd in [&c.a, &below] {
+        assert_eq!(c.host.gone_worktree_holding(cwd, "orchestrator/y-a1b2c3").unwrap(), Some(wt.clone()));
+        assert_eq!(c.host.gone_worktree_holding(cwd, "y-a1b2c3").unwrap(), None);
+    }
     c.host.prune_worktrees(&c.a).unwrap();
+    assert_eq!(c.host.gone_worktree_holding(&c.a, "orchestrator/y-a1b2c3").unwrap(), None);
     assert!(!c.host.git(&c.a, &["worktree", "list", "--porcelain"]).unwrap().contains(&wt));
 }
 
@@ -3070,23 +3386,6 @@ fn has_origin_on_real_git() {
     assert!(!c.host.has_origin(&c.a).unwrap());
     // Outside a repository git cannot name a URL either.
     assert!(!c.host.has_origin(&c.dir()).unwrap());
-}
-
-#[test]
-fn only_a_push_url_that_is_a_relative_path_is_resolved_and_against_the_top_level() {
-    let repo = Repo::new(&[("sub/a.txt", "a\n")]);
-    repo.git(&["remote", "add", "origin", "/unused"]);
-    let top = repo.git(&["rev-parse", "--show-toplevel"]).trim().to_string();
-    let resolved = |url: &str| {
-        repo.git(&["remote", "set-url", "origin", url]);
-        resolved_push_url(&repo.host, &format!("{}/sub", repo.path)).unwrap()
-    };
-    for url in ["../origin.git", "origin.git", "./a:b/origin.git"] {
-        assert_eq!(resolved(url), Some(format!("{top}/{url}")));
-    }
-    for url in ["/srv/origin.git", "git@github.com:o/r.git", "https://github.com/o/r.git", "file:///srv/origin.git"] {
-        assert_eq!(resolved(url), None, "{url}");
-    }
 }
 
 #[test]
@@ -3169,6 +3468,53 @@ fn worktree_through_a_symlink() {
     c.host.add_worktree(&link, &wt, "HEAD").unwrap();
     assert!(c.host.is_worktree(&link, &wt).unwrap());
     assert!(c.host.is_worktree(&c.a, &format!("{}/wt", c.a)).unwrap());
+    // It is named as git lists it, whichever way it was reached.
+    let listed = Some(format!("{}/wt", std::fs::canonicalize(&c.a).unwrap().display()));
+    assert_eq!(c.host.worktree_at(&link, &wt).unwrap(), listed);
+}
+
+#[test]
+fn physical_dir_resolves_links_and_keeps_a_name_s_white_space() {
+    let c = Clones::new();
+    let real = std::fs::canonicalize(c.dir()).unwrap().display().to_string();
+    let (odd, link) = (format!("{real}/odd \n"), format!("{real}/odd-link"));
+    std::fs::create_dir(&odd).unwrap();
+    std::os::unix::fs::symlink(&odd, &link).unwrap();
+    assert_eq!(c.host.physical_dir(&link).unwrap(), Some(odd));
+    assert_eq!(c.host.physical_dir(&format!("{real}/nowhere")).unwrap(), None);
+    put(&format!("{real}/file"), "x\n");
+    assert_eq!(c.host.physical_dir(&format!("{real}/file")).unwrap(), None);
+}
+
+#[test]
+fn a_directory_a_link_leads_nowhere_to_is_missing_unless_its_place_cannot_be_looked_up() {
+    let d = TempDir::new();
+    let link = |target: &str, name: &str| std::os::unix::fs::symlink(target, d.join(name)).unwrap();
+    std::fs::create_dir_all(d.join("shut/proj")).unwrap();
+    link(&d.join("nowhere"), "absolute");
+    link("nowhere/deeper", "relative");
+    link("absolute", "twice");
+    link("loop", "loop");
+    link(&d.join("shut/proj"), "into-shut");
+    let host = ProcessHost::local(&Interrupt::new());
+    std::fs::set_permissions(d.join("shut"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let shut = host.physical_dir(&d.join("into-shut/wt"));
+    std::fs::set_permissions(d.join("shut"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(shut.unwrap_err().0.starts_with("resolving "));
+    for name in ["absolute", "relative", "twice", "loop"] {
+        for path in [d.join(name), d.join(&format!("{name}/a/b"))] {
+            assert_eq!(host.physical_dir(&path).unwrap(), None, "{path}");
+        }
+    }
+}
+
+#[test]
+fn a_worktree_is_not_taken_for_gone_when_the_host_cannot_be_asked() {
+    let dir = TempDir::new();
+    tool(&dir.path(), "ssh", "#!/bin/sh\necho 'ssh: connect to host remote-host: Connection refused' >&2; exit 255\n");
+    let host = host_with_tools(&dir.path()).over_ssh("remote-host");
+    let e = host.is_worktree("/proj", "/proj/wt").unwrap_err();
+    assert_eq!(e.0, "resolving /proj/wt: ssh: connect to host remote-host: Connection refused");
 }
 
 /// Each file changed_line_counts finds from base to commit in cwd, with the lines it adds and removes.

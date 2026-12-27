@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::agents::{AgentError, AgentLaunch, Agents, RunPlaces, Seen, Started, Waiting};
+use crate::agents::{Activity, AgentError, AgentLaunch, Agents, LimitStanding, RunPlaces, Seen, Started, Waiting};
 use crate::error::OrchestratorError;
 use crate::harness::Usage;
 use crate::herdr::fake::FakeHerdr;
@@ -15,6 +15,8 @@ use crate::state::{AgentRecord, RunState};
 type Start = dyn Fn(&RunState, &str, &AgentLaunch) -> Result<Started, AgentError>;
 /// A replacement for Agents::find.
 type Find = dyn Fn(&RunState, &str) -> Result<Option<Seen>, AgentError>;
+/// A replacement for Agents::usage_limit.
+type Limit = dyn Fn(&RunState, &str) -> LimitStanding;
 /// A replacement for Agents::await_human.
 type AwaitHuman = dyn Fn(&RunState, &str, Waiting);
 /// A replacement for Agents::end_human_wait.
@@ -35,6 +37,8 @@ pub(crate) struct FakeAgents {
     start: RefCell<Option<Box<Start>>>,
     /// What answers Agents::find; None: the herdr.
     find: RefCell<Option<Box<Find>>>,
+    /// What answers Agents::usage_limit; None: the herdr.
+    usage_limit: RefCell<Option<Box<Limit>>>,
     /// What answers Agents::await_human; None: the herdr.
     await_human: RefCell<Option<Box<AwaitHuman>>>,
     /// What answers Agents::end_human_wait; None: the herdr.
@@ -54,6 +58,7 @@ impl FakeAgents {
             herdr,
             start: RefCell::default(),
             find: RefCell::default(),
+            usage_limit: RefCell::default(),
             await_human: RefCell::default(),
             end_human_wait: RefCell::default(),
             settle: RefCell::default(),
@@ -70,6 +75,12 @@ impl FakeAgents {
     /// Answer Agents::find with f, in place of the herdr's: to have something happen between two of a turn's looks.
     pub fn replace_find(&self, f: impl Fn(&RunState, &str) -> Result<Option<Seen>, AgentError> + 'static) {
         *self.find.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Answer Agents::usage_limit with f, in place of the herdr's, which reads the host's session log: an agent stopped
+    /// at its usage limit.
+    pub fn replace_usage_limit(&self, f: impl Fn(&RunState, &str) -> LimitStanding + 'static) {
+        *self.usage_limit.borrow_mut() = Some(Box::new(f));
     }
 
     /// Answer Agents::await_human with f, in place of the herdr's, which does nothing.
@@ -120,8 +131,11 @@ impl Agents for FakeAgents {
     fn close(&self, run: &RunState, human: &dyn Human) {
         self.herdr.close(run, human)
     }
-    fn close_unused(&self, run: &RunState, human: &dyn Human) {
-        self.herdr.close_unused(run, human)
+    fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String> {
+        self.herdr.close_unless_inside(run, human)
+    }
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> Result<(), AgentError> {
+        self.herdr.vacate(run, human)
     }
     fn next_record(&self, run: &RunState, role: &str, order: &[String], kind: &str) -> Result<AgentRecord, AgentError> {
         self.herdr.next_record(run, role, order, kind)
@@ -139,6 +153,18 @@ impl Agents for FakeAgents {
         match &*self.find.borrow() {
             Some(f) => f(run, role),
             None => self.herdr.find(run, role),
+        }
+    }
+    fn usage_limit(
+        &self,
+        run: &RunState,
+        host: &dyn Host,
+        role: &str,
+        activity: Activity,
+    ) -> Result<LimitStanding, AgentError> {
+        match &*self.usage_limit.borrow() {
+            Some(f) => Ok(f(run, role)),
+            None => self.herdr.usage_limit(run, host, role, activity),
         }
     }
     fn prompt(&self, run: &RunState, role: &str, text: &str) -> Result<bool, AgentError> {

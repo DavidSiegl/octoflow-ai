@@ -4,13 +4,14 @@
 use super::*;
 use crate::host::tests::{environment, put, read, tool, FakeSsh, Repo};
 use crate::host::ProcessHost;
+use crate::host_job::tests::InterruptedLaunch;
 use crate::interrupt::Interrupt;
 use crate::test_support::TempDir;
 use std::time::Duration;
 
 /// The quality file and quality.json the stub gate writes when it judges.
 const QUALITY: &str = "GATE: ERROR\n\n## Issues on changed lines\n\n1. `a.sh:1` warning shellcheck SC2086\n";
-const JSON: &str = "{\"schema_version\": 1, \"gate\": \"ERROR\"}";
+const JSON: &str = "{\"schema_version\": 1, \"gate\": \"ERROR\", \"failed_conditions\": [], \"findings\": []}";
 
 /// What the stub gate says on standard error when it exits 2, unless <dir>/said holds something else.
 const CANNOT_JUDGE: &str = "error: gate.toml: unknown key \"x\"";
@@ -22,6 +23,8 @@ pub(crate) struct Bench {
     pub repo: Repo,
     /// The served tarball's sha256, as a pin names it.
     sha256: String,
+    /// The one that stops the commands of repo's host.
+    interrupt: Interrupt,
 }
 
 impl Bench {
@@ -101,8 +104,9 @@ impl Bench {
         let cache = dir.join("cache");
         // ps under the C locale shows a byte outside ASCII as `?`, as over an SSH connection that sets no locale.
         let vars = environment(Some(&bin), &[("XDG_CACHE_HOME", &cache), ("LC_ALL", "C")]);
-        let repo = Repo::with_host(base_files, ProcessHost::in_environment(vars.into_iter(), &Interrupt::new()));
-        Bench { dir, repo, sha256 }
+        let interrupt = Interrupt::new();
+        let repo = Repo::with_host(base_files, ProcessHost::in_environment(vars.into_iter(), &interrupt));
+        Bench { dir, repo, sha256, interrupt }
     }
 
     /// A bench whose base pins the stub release as version 1.2.3.
@@ -115,8 +119,14 @@ impl Bench {
 
     /// start judging a snapshot of the repository's working tree on its base, into <dir>/out.
     fn start(&self) -> Result<Judging, OrchestratorError> {
-        let (host, cwd, base) = (&self.repo.host, &self.repo.path, self.repo.base());
-        start(host, cwd, &host.snapshot(cwd, base, "snapshot").unwrap(), base, BUILT_IN_PIN, &self.out())
+        self.start_on(&self.repo.host, &self.out())
+    }
+
+    /// start on host, which stands for the repository's, into out.
+    fn start_on(&self, host: &dyn Host, out: &str) -> Result<Judging, OrchestratorError> {
+        let (cwd, base) = (&self.repo.path, self.repo.base());
+        let snapshot = host.snapshot(cwd, base, "snapshot").unwrap();
+        Ok(start(host, &self.interrupt, cwd, &snapshot, base, BUILT_IN_PIN, out)?)
     }
 
     /// What judging comes to, asked after until it ends.
@@ -167,7 +177,7 @@ impl Bench {
 
     /// Whether any process of judging's group is left.
     fn running(&self, judging: &Judging) -> bool {
-        judging.running(&self.repo.host).unwrap()
+        judging.job.running(&self.repo.host).unwrap()
     }
 
     /// Wait until the stub gate has started, which it records in gate-args.
@@ -247,6 +257,23 @@ fn the_gate_judges_a_checkout_of_the_snapshot_by_the_bases_settings_and_both_rep
     bench.gate_exits(0);
     assert!(matches!(bench.judge().unwrap(), LocalVerdict::Judged { .. }));
     assert_eq!(bench.downloads().len(), 1);
+}
+
+#[test]
+fn the_gate_judges_by_the_settings_and_pin_the_base_was_made_with_whatever_replaces_it_in_the_clone() {
+    let mut bench = Bench::pinned();
+    let base = bench.repo.commit(&[("gate.toml", "strict = true\n")], "settings");
+    let pin = format!("9.9.9 {}\n", "a".repeat(64));
+    let other = bench.repo.commit(&[("gate.toml", "strict = false\n"), ("ci/gate.pin", &pin)], "other");
+    bench.repo.git(&["reset", "--quiet", "--hard", &base]);
+    bench.repo.git(&["replace", &base, &other]);
+    bench.repo.put(".git/info/grafts", &format!("{base}\n"));
+    bench.repo.base = Some(base);
+
+    let LocalVerdict::Judged { release, .. } = bench.judge().unwrap() else { panic!("not judged") };
+
+    assert_eq!(release, "1.2.3");
+    assert_eq!(read(&format!("{}/judge/gate.toml", bench.job(1))), "strict = true\n");
 }
 
 #[test]
@@ -438,9 +465,9 @@ fn a_gate_whose_jobs_leader_has_died_is_still_stopped() {
     bench.until_the_gate_runs();
     let leader =
         |args: &[&str]| std::process::Command::new(args[0]).args(&args[1..]).status().expect(args[0]).success();
-    assert!(leader(&["kill", "-KILL", &judging.group]));
+    assert!(leader(&["kill", "-KILL", judging.job.group()]));
     for _ in 0..100 {
-        if !leader(&["sh", "-c", "ps -p \"$1\" >/dev/null", "_", &judging.group]) {
+        if !leader(&["sh", "-c", "ps -p \"$1\" >/dev/null", "_", judging.job.group()]) {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -461,7 +488,7 @@ fn a_gate_whose_jobs_leader_died_unreaped_is_still_stopped() {
     // Under a PID 1 that reaps no orphans the killed leader stays listed as a zombie; ps says so for it here.
     let real = std::process::Command::new("sh").args(["-c", "command -v ps"]).output().expect("ps");
     let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
-    let killed = std::process::Command::new("kill").args(["-KILL", &judging.group]).status().expect("kill");
+    let killed = std::process::Command::new("kill").args(["-KILL", judging.job.group()]).status().expect("kill");
     assert!(killed.success());
     tool(
         &bench.dir.join("bin"),
@@ -469,7 +496,7 @@ fn a_gate_whose_jobs_leader_died_unreaped_is_still_stopped() {
         &format!(
             "#!/bin/sh\nfor a; do [ \"$a\" = '{g}' ] && {{ echo 'Z    [sh] <defunct>'; exit 0; }}; done\n\
              exec '{real}' \"$@\"\n",
-            g = judging.group,
+            g = judging.job.group(),
         ),
     );
     assert!(bench.running(&judging), "the gate outlives its job's leader");
@@ -480,15 +507,35 @@ fn a_gate_whose_jobs_leader_died_unreaped_is_still_stopped() {
 }
 
 #[test]
+fn a_ctrl_c_as_the_gate_is_started_leaves_none_running_and_the_next_start_judges() {
+    let bench = Bench::pinned();
+    put(&bench.dir.join("hang"), "");
+    let host = InterruptedLaunch {
+        host: &bench.repo.host,
+        interrupt: &bench.interrupt,
+        written: bench.dir.join("gate-args"),
+        group: None.into(),
+    };
+
+    assert!(bench.start_on(&host, &bench.out()).is_err());
+
+    assert!(std::path::Path::new(&bench.dir.join("interrupted")).exists(), "the gate got no SIGINT");
+    let group = host.group.take().expect("the job was launched");
+    let probe = std::process::Command::new("sh").args(["-c", "kill -0 -\"$1\" 2>/dev/null", "_", &group]).status();
+    assert!(!probe.expect("sh").success(), "process group {group} still runs");
+    bench.interrupt.catch();
+    std::fs::remove_file(bench.dir.join("hang")).unwrap();
+    assert!(matches!(bench.judge().unwrap(), LocalVerdict::Judged { .. }));
+}
+
+#[test]
 fn a_gate_whose_directorys_path_is_not_ascii_is_stopped() {
     let bench = Bench::pinned();
     put(&bench.dir.join("hang"), "");
-    let (host, cwd, base) = (&bench.repo.host, &bench.repo.path, bench.repo.base());
-    let out = bench.dir.join("jürgen/out");
-    let judging = start(host, cwd, &host.snapshot(cwd, base, "snapshot").unwrap(), base, BUILT_IN_PIN, &out).unwrap();
+    let judging = bench.start_on(&bench.repo.host, &bench.dir.join("jürgen/out")).unwrap();
     bench.until_the_gate_runs();
 
-    judging.stop(host).unwrap();
+    judging.stop(&bench.repo.host).unwrap();
 
     assert!(!bench.running(&judging));
 }
@@ -559,7 +606,7 @@ fn the_preflight_needs_linux_on_x86_64_the_jobs_tools_a_full_ps_an_env_that_rest
     let e = preflight(&host(environment(Some(&busybox), &[("XDG_CACHE_HOME", &cache)]))).unwrap_err().to_string();
     assert_eq!(e, format!("{fails}ps does not take -ww -o stat=,args= -p, which stopping the gate needs"));
 
-    // An env that cannot restore SIGINT, as BusyBox's, would start the gate deaf to a stop (LAUNCH).
+    // An env that cannot restore SIGINT, as BusyBox's, would start the gate deaf to a stop.
     let old_env = bench.dir.join("old-env");
     tool(&old_env, "env", "#!/bin/sh\necho \"env: unrecognized option '$1'\" >&2\nexit 125\n");
     let e = preflight(&host(environment(Some(&old_env), &[("XDG_CACHE_HOME", &cache)]))).unwrap_err().to_string();
@@ -805,8 +852,26 @@ fn set_up_needs_a_checkout() {
     let repo = Repo::new(&[]);
     let e = set_up(&repo.host, &repo.outside, None).unwrap_err().to_string();
     assert!(e.starts_with(&format!("looking at {}: ", repo.outside)) && e.contains("not a git repository"), "{e}");
-    assert!(set_up(&repo.host, &format!("{}/gone", repo.outside), None).is_err());
+    for gone in [format!("{}/gone", repo.outside), "~/octoflow-no-such-directory".to_string()] {
+        let e = set_up(&repo.host, &gone, None).unwrap_err().to_string();
+        assert!(e.starts_with(&format!("looking at {gone}: ")) && !e.contains("left out"), "{e}");
+        assert!(e.contains("cd"), "{e}");
+    }
     assert!(!std::path::Path::new(&format!("{}/gate.toml", repo.outside)).exists());
+}
+
+/// The user's settings make any git one that may name a URL with a login, as in a partial clone.
+#[test]
+fn set_up_names_the_git_whose_words_it_leaves_out() {
+    let repo = Repo::new(&[]);
+    let home = repo.outside.rsplit_once('/').expect("a directory above").0;
+    let settings = format!("{home}/gitconfig");
+    put(&settings, "[remote \"origin\"]\n\turl = https://t0ken@h.example/r\n\tpromisor = true\n");
+    let set = [("HOME", home), ("GIT_CONFIG_GLOBAL", &settings)];
+    let host = ProcessHost::in_environment(environment(None, &set).into_iter(), &Interrupt::new());
+    let e = set_up(&host, "~/outside", None).unwrap_err().to_string();
+    assert!(e.starts_with("looking at ~/outside: not a git repository; the rest is left out"), "{e}");
+    assert!(e.ends_with(&format!("run by hand: git -C {} rev-parse --show-toplevel", repo.outside)), "{e}");
 }
 
 #[test]

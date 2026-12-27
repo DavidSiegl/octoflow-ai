@@ -5,7 +5,7 @@
 use super::turn::turn_started;
 use super::Human;
 use crate::error::OrchestratorError;
-use crate::host::{Host, Scanned};
+use crate::host::{Host, GATE_SCANS};
 use crate::paths::file_name;
 use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY};
 use crate::state::LOCAL_GATE;
@@ -13,6 +13,9 @@ use crate::state::{QualityGate, RunState};
 
 /// Turn the quality gate of the run in state, of workflow pipeline, on, as resume --quality-gate does; a run that has
 /// it already is left as it is. human hears what was done.
+///
+/// A run past round 0 is owed the base that one started with the gate has (RunState::base_owed). The Workflow that
+/// resumes it takes that: a run that is to push reaches origin for it, which only the run's owner may wait on.
 ///
 /// host must pass check_gate_mid_run. A run in the step after the gated one, whose turn has not started, goes to
 /// quality round 1 first; any other starts the gate at the gated step's next turn.
@@ -44,6 +47,11 @@ pub fn turn_quality_gate_on(
         judge_first = missing && !started;
     }
     s.quality_gate = QualityGate::local();
+    if s.round > 0 {
+        // The base stands for it in a run saved without one, and is about to move.
+        s.start_commit = s.work_start().map(str::to_string);
+        s.base_owed = true;
+    }
     if judge_first {
         s.phase = QUALITY.to_string();
         s.quality_round = 1;
@@ -61,7 +69,7 @@ pub fn turn_quality_gate_on(
 /// Errors: either check fails.
 pub fn check_gate_mid_run(state: &RunState, host: &dyn Host) -> Result<(), OrchestratorError> {
     if state.round > 0 {
-        host.check_gitleaks(Scanned::SinceBase)?;
+        host.check_gitleaks(GATE_SCANS)?;
         crate::local_gate::preflight(host)?;
     }
     Ok(())

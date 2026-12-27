@@ -8,15 +8,17 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use super::origin_urls::ANY_SUBMODULE;
 use super::{
-    ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, PutBack, RestoreError,
-    ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
+    origin_read, ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, Published,
+    PutBack, RestoreError, ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
 };
-use crate::constants::WORKTREES_DIR;
+use crate::constants::{RUNS_DIR, WORKTREES_DIR};
 use crate::error::OrchestratorError;
 use crate::host::tests::FAKE_TOKEN;
+use crate::origin_urls::OriginUrls;
 use crate::quality::Leak;
-use crate::state::SavedRun;
+use crate::state::{run_key, SavedRun};
 use serde_json::Value;
 
 pub(crate) mod memory_runs;
@@ -24,13 +26,13 @@ pub(crate) mod memory_runs;
 /// What a FakeHost's clock reads when the workflow's clock reads 0: far from it, so a time taken from the wrong clock
 /// shows.
 pub(crate) const HOST_EPOCH: i64 = 1_791_000_000;
-/// The commit FakeHost::default's checkout is at, so the base of a run started on it. A full commit id, as state.json's
-/// base must be (RunState::base).
+/// The commit FakeHost::default's checkout is at, so the base of a run started on it, and the one origin's branches are
+/// fetched at while FakeState::upstream is None. A full commit id, as state.json's base must be (RunState::base).
 pub(crate) const BASE_COMMIT: &str = "abc1230000000000000000000000000000000000";
 /// What origin's base branch moved on to, for FakeState::upstream in a test whose run saves it as its base or merged
 /// base: a full commit id, as BASE_COMMIT is.
 pub(crate) const UPSTREAM_COMMIT: &str = "fed9870000000000000000000000000000000000";
-/// What `git merge-base HEAD <upstream>` answers, whatever the upstream; a full commit id, as BASE_COMMIT is.
+/// What `git merge-base` answers of two different commits, whichever they are; a full commit id, as BASE_COMMIT is.
 pub(crate) const MERGE_BASE_COMMIT: &str = "ba5eba5e00000000000000000000000000000000";
 /// FakeState::leaks' stand-in for the commit a scan is of.
 pub(crate) const SCANNED: &str = "scanned";
@@ -49,7 +51,8 @@ pub(crate) fn commit_on(parent: &str) -> String {
 pub(crate) struct Scan {
     pub commit: String,
     pub base: String,
-    pub scanned: Scanned,
+    /// What Scanned::Unpublished held; None for Scanned::SinceBase.
+    pub published: Option<Published>,
     pub report_path: String,
 }
 
@@ -225,6 +228,9 @@ pub(crate) struct FakeState {
     pub fetch_hangs_left: u32,
     /// The local branch and origin's each have commits the other lacks.
     pub diverged: bool,
+    /// `git merge-base` answers MERGE_BASE_COMMIT of equal commits too: for a run whose branch and origin's base are at
+    /// different ones, which the fake's fetch gives as one.
+    pub forked: bool,
     /// The files a merge of upstream conflicts in.
     pub conflicts: Vec<String>,
     /// A merge is in progress, as one that conflicted and was never aborted leaves it.
@@ -240,13 +246,13 @@ pub(crate) struct FakeState {
     /// (parent, message) of each snapshot, whose commit is snap<n>.
     pub snapshots: Vec<(String, String)>,
     /// origin's branches, by name, with their commit: the branch FakeHost::new checks out, at its HEAD, as a base
-    /// branch pushed and current; and those `push --set-upstream` created. `ls-remote` reads them.
+    /// branch pushed and current; and those `push` created. `ls-remote` reads them.
     pub remote: IndexMap<String, String>,
     /// The branch origin's HEAD names, its default branch, which `ls-remote --symref origin HEAD` reads; None: it
     /// names none.
     pub origin_head: Option<String>,
     /// Each local branch's upstream, as `<remote> <remote ref>` (`origin refs/heads/main`), which `for-each-ref`
-    /// reads; a branch not here has none.
+    /// reads and `config branch.<name>.merge` sets; a branch not here has none.
     pub upstream_config: HashMap<String, String>,
     /// The stderr of a failing `ls-remote` of origin, which reads remote; None reads it.
     pub list_remote_error: Option<String>,
@@ -260,7 +266,8 @@ pub(crate) struct FakeState {
     pub ages: HashMap<String, u64>,
     /// The local branches by name, with their commit, as `rev-parse --verify refs/heads/<b>` reads them
     /// (FakeState::branch_commit): a commit does not move one, so a branch checked out and committed on is left out,
-    /// and its commit is HEAD's.
+    /// and its commit is HEAD's from when it is checked out there (FakeState::enter_branch) until it is
+    /// left (FakeState::leave_branch).
     pub branches: IndexMap<String, String>,
     /// The branches origin/<name> exists for.
     pub tracking: BTreeSet<String>,
@@ -272,7 +279,8 @@ pub(crate) struct FakeState {
     pub vanished_worktrees: BTreeSet<String>,
     /// (commit, of) pairs where commit is an ancestor of of.
     pub ancestors: HashSet<(String, String)>,
-    /// By branch, the commits it has beyond the commit rev-list --count compares it to.
+    /// By branch, the commits it has beyond the commit rev-list --count compares it to; one not listed has 0 when it
+    /// is at that commit, and fails the test otherwise.
     pub ahead: HashMap<String, u64>,
     /// Commits this clone lacks.
     pub missing_commits: HashSet<String>,
@@ -363,6 +371,10 @@ pub(crate) struct FakeState {
     pub tree_snapshots: Vec<BTreeMap<String, String>>,
     /// What session_log reads, by (harness, session).
     pub session_logs: HashMap<(String, String), String>,
+    /// The (harness, session) of each session_log call, in order.
+    pub session_logs_read: Vec<(String, String)>,
+    /// What each session_log fails with, when set.
+    pub session_logs_error: Option<String>,
     /// Run before each write, given its path and text, when set: an error fails the write.
     pub before_write: Option<BeforeWrite>,
     /// Run after each write, given its path, once the file holds the text, when set: where a test stops the run
@@ -428,6 +440,7 @@ impl FakeHost {
                 fetch_failures_left: None,
                 fetch_hangs_left: 0,
                 diverged: false,
+                forked: false,
                 conflicts: vec![],
                 merge_head: false,
                 markers: vec![],
@@ -492,6 +505,8 @@ impl FakeHost {
                 restores: vec![],
                 tree_snapshots: vec![],
                 session_logs: HashMap::new(),
+                session_logs_read: vec![],
+                session_logs_error: None,
                 before_write: None,
                 after_write: None,
                 before_rename: None,
@@ -585,16 +600,23 @@ impl FakeState {
     /// A git command in a linked worktree at cwd, or None for one played as in the checkout.
     fn git_in_worktree(&mut self, cwd: &str, args: &[&str]) -> Option<Completed> {
         match args {
-            ["rev-parse", "--abbrev-ref", "HEAD"] => Some(ok(&format!("{}\n", self.worktrees.get(cwd)?))),
             ["symbolic-ref", "--quiet", "HEAD"] => {
                 let branch = self.worktrees.get(cwd)?;
                 Some(if branch == "HEAD" { status(1) } else { ok(&format!("refs/heads/{branch}\n")) })
+            }
+            // Points HEAD at the branch it is on, for the log's sake.
+            ["-c", _, "symbolic-ref", "-m", _, "HEAD", at] => {
+                let branch = self.worktrees.get(cwd)?;
+                (at.strip_prefix("refs/heads/") == Some(branch)).then(|| ok(""))
             }
             ["switch", "-c", name, _] => {
                 self.worktrees.insert(cwd.to_string(), name.to_string());
                 Some(ok(""))
             }
             ["switch", "--quiet", "--detach"] => {
+                if let Some(branch) = self.worktrees.get(cwd).cloned() {
+                    self.leave_branch(&branch);
+                }
                 self.worktrees.insert(cwd.to_string(), "HEAD".to_string());
                 Some(ok(""))
             }
@@ -629,11 +651,14 @@ impl FakeState {
         self.commit_head();
     }
 
-    /// HEAD moved on by a commit.
+    /// HEAD moved on by a commit, which holds the one it was made on and all that one held.
     fn commit_head(&mut self) {
-        if let Some(head) = &mut self.head {
-            *head = commit_on(head);
-        }
+        let Some(parent) = self.head.take() else { return };
+        let made = commit_on(&parent);
+        let held: Vec<String> =
+            self.ancestors.iter().filter(|(_, of)| *of == parent).map(|(commit, _)| commit.clone()).collect();
+        self.ancestors.extend(held.into_iter().chain([parent]).map(|commit| (commit, made.clone())));
+        self.head = Some(made);
     }
 
     /// A git command, played on what the state holds.
@@ -644,6 +669,7 @@ impl FakeState {
             }
         }
         match args {
+            ["rev-parse", "--show-toplevel"] => return ok(&format!("{cwd}\n")),
             ["rev-parse", ..] => return self.git_rev_parse(args),
             ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", ..] => {
                 return ok(&self.nested.iter().map(|p| format!("{p}/.octoflow-ai/\0")).collect::<String>());
@@ -656,15 +682,29 @@ impl FakeState {
                 let (path, _) = self.worktrees.iter().find(|(_, held)| held == name).unwrap_or_else(|| unreachable!());
                 return Completed::new(128, "", &format!("fatal: '{name}' is already used by worktree at '{path}'"));
             }
-            ["switch", "-c", name] | ["switch", "--quiet", name] => self.branch = name.to_string(),
+            ["switch", "-c", name, _] | ["switch", "--quiet", name] => {
+                let left = std::mem::replace(&mut self.branch, name.to_string());
+                self.leave_branch(&left);
+                self.enter_branch(name);
+            }
             ["commit", "--quiet", "-m", _, "-m", _, trailers @ ..] if trailer_args(trailers) => self.commit(cwd),
             ["worktree", ..] => return self.git_worktree(args),
-            ["fetch", "--quiet", "origin", _] if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) => {
+            // A HEAD log is there, and no commit was made off a branch.
+            ["reflog", "exists", "HEAD"] => return ok(""),
+            ["-c", _, "-c", _, "log", "--no-decorate", "--walk-reflogs", ..] => return ok(""),
+            ["fetch", "--quiet", "--no-tags", "origin", _]
+                if self.fetch_error.is_some() && fails(&mut self.fetch_failures_left) =>
+            {
                 return Completed::new(128, "", self.fetch_error.as_deref().unwrap_or_default());
             }
             ["merge-base", "--is-ancestor", commit, of] => return self.git_is_ancestor(commit, of),
-            ["merge-base", "HEAD", _] => return ok(&format!("{MERGE_BASE_COMMIT}\n")),
+            ["merge-base", a, b] => {
+                let common = if a == b && !self.forked { *a } else { MERGE_BASE_COMMIT };
+                return ok(&format!("{common}\n"));
+            }
             ["merge", ..] => return self.git_merge(cwd, args),
+            // They word the message by their input, which is not modelled.
+            ["fmt-merge-msg"] | ["stripspace", "--strip-comments"] => return ok("Merge of origin's branch\n"),
             ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
                 if !self.merge_head {
                     return ok("");
@@ -681,8 +721,16 @@ impl FakeState {
                 return Completed::new(if found.is_empty() { 1 } else { 0 }, &found, "");
             }
             ["push", ..] => return self.git_push(args),
+            // What gives a worktree the absolute path of a relative origin (origin_urls::worktree_push_setting).
+            ["-c", setting, "push", ..] if setting.starts_with("remote.origin.pushurl=") => {
+                return self.git_push(&args[2..]);
+            }
+            ["-c", setting, "remote", "get-url", "--push", "--all", "origin"] => {
+                let url = setting.strip_prefix("remote.origin.pushurl=").unwrap_or_else(|| unplayed(args));
+                return ok(&format!("{url}\n"));
+            }
             ["ls-remote", ..] => return self.git_ls_remote(args),
-            ["remote", "get-url", "origin"] | ["remote", "get-url", "--push", "origin"] => {
+            ["remote", "get-url", "origin" | "--all", ..] | ["remote", "get-url", "--push", ..] => {
                 if !self.has_origin {
                     return Completed::new(2, "", "error: No such remote 'origin'");
                 }
@@ -699,8 +747,10 @@ impl FakeState {
                 return ok(&self.merges.iter().map(|m| format!("{m}\n")).collect::<String>());
             }
             ["rev-list", "--count", commits] => {
-                let branch = commits.split_once("..refs/heads/").map_or("", |(_, b)| b);
-                let n = self.ahead.get(branch).unwrap_or_else(|| panic!("FakeHost has no ahead for {branch}"));
+                let (start, branch) = commits.split_once("..refs/heads/").unwrap_or_default();
+                let at_start = (self.branch_commit(branch) == Some(start)).then_some(&0);
+                let n = self.ahead.get(branch).or(at_start);
+                let n = n.unwrap_or_else(|| panic!("FakeHost has no ahead for {branch}"));
                 return ok(&format!("{n}\n"));
             }
             ["branch", "--quiet", "--force", b, commit] | ["branch", "--quiet", "--track", b, commit] => {
@@ -709,6 +759,15 @@ impl FakeState {
             ["for-each-ref", "--format=%(upstream:remotename) %(upstream:remoteref)", git_ref] => {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 return ok(&self.upstream_config.get(b).map(|u| format!("{u}\n")).unwrap_or_default());
+            }
+            [.., "config", "--null", "--list"] if !self.has_origin => return ok(""),
+            [.., "config", "--null", "--list"] => return ok(&format!("remote.origin.url\n{}\0", self.origin_url)),
+            ["config", "--get", "branch.autoSetupRebase"] => return status(1),
+            // The remote is always origin; the upstream counts as set once its ref is.
+            ["config", key, "origin"] if key.starts_with("branch.") && key.ends_with(".remote") => {}
+            ["config", key, git_ref] if key.starts_with("branch.") && key.ends_with(".merge") => {
+                let b = &key["branch.".len()..key.len() - ".merge".len()];
+                self.upstream_config.insert(b.to_string(), format!("origin {git_ref}"));
             }
             ["branch", "--quiet", "-D", b] => {
                 // As git: a branch a worktree has checked out, one whose directory is gone but not yet pruned too.
@@ -722,12 +781,26 @@ impl FakeState {
                 self.branches.shift_remove(*b);
             }
             // What a fetch brings is set up in the state beforehand (upstream, missing_commits), not fetched.
-            ["fetch", "--quiet", "origin", _] => {}
+            ["fetch", "--quiet", "--no-tags", "origin", _] => {}
             // The index is not modelled: commit takes every change.
             ["add", "--all"] => {}
             _ => unplayed(args),
         }
         ok("")
+    }
+
+    /// Keep the commit of branch b, which the checkout or a linked worktree has checked out and leaves.
+    fn leave_branch(&mut self, b: &str) {
+        if let (true, None, Some(head)) = (b != "HEAD", self.branches.get(b), &self.head) {
+            self.branches.insert(b.to_string(), head.clone());
+        }
+    }
+
+    /// Have branch b, which the checkout or a linked worktree checked out, follow HEAD's commits when it is at HEAD's.
+    fn enter_branch(&mut self, b: &str) {
+        if self.branches.get(b) == self.head.as_ref() {
+            self.branches.shift_remove(b);
+        }
     }
 
     /// The commit refs/heads/b names, as both `rev-parse --verify`s read it: what branches holds, else HEAD's for a
@@ -742,12 +815,12 @@ impl FakeState {
         checked_out.then_some(self.head.as_deref()).flatten()
     }
 
-    /// `git rev-parse` in the checkout: the branch checked out, whether a merge is in progress, a local branch's
+    /// `git rev-parse` in the checkout: whether a merge is in progress, a local branch's
     /// commit, quietly or failing as git does for no such branch, whether this clone has a commit, or the commit
-    /// another ref names: upstream for a ref of origin's while there is one, else played as the ref's own name.
+    /// another ref names: for a ref of origin's upstream, or BASE_COMMIT while there is none, else played as the ref's
+    /// own name.
     fn git_rev_parse(&self, args: &[&str]) -> Completed {
         match args {
-            ["rev-parse", "--abbrev-ref", "HEAD"] => ok(&format!("{}\n", self.branch)),
             ["rev-parse", "--show-cdup", "--show-toplevel"] => ok(&match &self.above {
                 Some(top) => format!("../\n{top}\n"),
                 None => "\n/proj\n".to_string(),
@@ -771,8 +844,9 @@ impl FakeState {
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
                 let named = &object[..object.len() - "^{commit}".len()];
-                let fetched = self.upstream.as_deref().filter(|_| named.starts_with("origin/"));
-                ok(&format!("{}\n", fetched.unwrap_or(named)))
+                let of_origin = named.strip_prefix("refs/remotes/").unwrap_or(named).starts_with("origin/");
+                let commit = if of_origin { self.upstream.as_deref().unwrap_or(BASE_COMMIT) } else { named };
+                ok(&format!("{commit}\n"))
             }
             _ => unplayed(args),
         }
@@ -780,8 +854,10 @@ impl FakeState {
 
     /// `git merge-base --is-ancestor commit of`: HEAD is an ancestor of anything unless the branches diverged;
     /// anything is one of HEAD unless they diverged or there is an upstream to merge; else commit is one of of when
-    /// ancestors says so, or they are the same commit.
+    /// ancestors says so, or they are the same commit, a branch in full (refs/heads/b) being the commit it names.
     fn git_is_ancestor(&self, commit: &str, of: &str) -> Completed {
+        let named = |c| str::strip_prefix(c, "refs/heads/").and_then(|b| self.branch_commit(b)).unwrap_or(c);
+        let (commit, of) = (named(commit), named(of));
         let is = match (commit, of) {
             ("HEAD", _) => !self.diverged,
             (_, "HEAD") => self.upstream.is_none() && !self.diverged,
@@ -800,10 +876,12 @@ impl FakeState {
                     return Completed::new(128, "", "fatal: Not possible to fast-forward, aborting.");
                 }
                 if let Some(upstream) = self.upstream.take() {
+                    // A later fetch gives BASE_COMMIT again, which the branch goes on holding.
+                    self.ancestors.insert((BASE_COMMIT.to_string(), upstream.clone()));
                     self.head = Some(upstream);
                 }
             }
-            ["merge", "--no-edit", "--quiet", _] => {
+            ["merge", "--no-log", "--quiet", "-m", _, _] => {
                 if let Some(first) = self.conflicts.first() {
                     let said = format!("CONFLICT (content): Merge conflict in {first}");
                     self.merge_head = true;
@@ -839,12 +917,15 @@ impl FakeState {
             }
             ["worktree", "add", "--quiet", path, branch] => {
                 self.worktrees.insert(path.to_string(), branch.to_string());
+                self.enter_branch(branch);
             }
             ["worktree", "remove", path] | ["worktree", "remove", "--force", path] => {
                 if let Some(error) = &self.remove_error {
                     return Completed::new(128, "", error);
                 }
-                self.worktrees.shift_remove(*path);
+                if let Some(branch) = self.worktrees.shift_remove(*path) {
+                    self.leave_branch(&branch);
+                }
                 let inside = |p: &String| p.starts_with(&format!("{path}/"));
                 self.changed.retain(|p| !inside(p));
                 self.ignored.retain(|p| !inside(p));
@@ -873,22 +954,21 @@ impl FakeState {
         ok("")
     }
 
-    /// `git push` to origin: a local branch pushed under its own name with `--set-upstream`, both sides in full, which
-    /// remote then holds at the branch's commit, with a tracking branch; or the delete of a branch from remote with a
-    /// lease, which fails unless remote has it at the commit the lease names ("None" for no branch), and drops its
-    /// tracking branch too.
+    /// `git push` to origin: a commit, as `<commit>^{commit}`, to a branch in full, which remote then holds at that
+    /// commit, with a tracking branch; or the delete of a branch from remote with a lease, which fails unless remote
+    /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
     fn git_push(&mut self, args: &[&str]) -> Completed {
         match args {
-            ["push", "--quiet", "--set-upstream", "origin", refspec] => {
-                let sides = refspec.split_once(':').filter(|(local, remote)| local == remote);
-                let b = sides.and_then(|(local, _)| local.strip_prefix("refs/heads/"));
-                let b = b.unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
-                let commit = self.branch_commit(b).unwrap_or_else(|| panic!("FakeHost has no branch {b} to push"));
-                let commit = commit.to_string();
-                self.remote.insert(b.to_string(), commit);
+            ["push", "--quiet", "--no-follow-tags", "origin", refspec] => {
+                let (commit, b) = refspec
+                    .split_once("^{commit}:refs/heads/")
+                    .unwrap_or_else(|| panic!("FakeHost plays no push of {refspec}"));
+                self.remote.insert(b.to_string(), commit.to_string());
                 self.tracking.insert(b.to_string());
             }
-            ["push", "--quiet", lease, "origin", "--delete", git_ref] if lease.starts_with("--force-with-lease=") => {
+            ["push", "--quiet", "--no-follow-tags", lease, "origin", "--delete", git_ref]
+                if lease.starts_with("--force-with-lease=") =>
+            {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 let at = self.remote.get(b).map_or("None", String::as_str);
                 if *lease != format!("--force-with-lease={git_ref}:{at}") {
@@ -902,13 +982,16 @@ impl FakeState {
         ok("")
     }
 
-    /// `git ls-remote` of origin's one branch a ref names, nothing when remote has none, or of the branch origin's HEAD
-    /// names (origin_head); it fails with list_remote_error when that is set.
+    /// `git ls-remote` of all origin's branches, of the one a ref names, nothing when remote has none, or of the branch
+    /// origin's HEAD names (origin_head); it fails with list_remote_error when that is set.
     fn git_ls_remote(&mut self, args: &[&str]) -> Completed {
         if let Some(error) = self.list_remote_error.as_deref().filter(|_| fails(&mut self.list_remote_failures_left)) {
             return Completed::new(128, "", error);
         }
         match args {
+            ["ls-remote", "--heads", "--tags", "origin"] => {
+                ok(&self.remote.iter().map(|(b, c)| format!("{c}\trefs/heads/{b}\n")).collect::<String>())
+            }
             ["ls-remote", "origin", git_ref] => {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
                 ok(&self.remote.get(b).map(|c| format!("{c}\t{git_ref}\n")).unwrap_or_default())
@@ -930,8 +1013,29 @@ impl Host for FakeHost {
     }
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
-        // A read of origin is git in a script (Host::fetch and the ls-remotes), played as the git it runs.
-        if let ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] = argv {
+        // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
+        // that read their standard input or tell what may be shown of a failure (origin_urls::hiding_logins).
+        // No checkout has a submodule.
+        if let ["sh", "-c", ANY_SUBMODULE, ..] = argv {
+            return Ok(Exec { command: argv.join(" "), status: 0, stdout: b"none\n".to_vec(), stderr: vec![] });
+        }
+        let git = match argv {
+            ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
+            ["git", "-C", cwd, args @ ..]
+                if matches!(
+                    args,
+                    ["fmt-merge-msg"]
+                        | ["stripspace", ..]
+                        | [.., "config", "--null", "--list"]
+                        | ["remote", "get-url", ..]
+                        | ["-c", _, "remote", "get-url", ..]
+                ) =>
+            {
+                Some((*cwd, args))
+            }
+            _ => None,
+        };
+        if let Some((cwd, args)) = git {
             if let ["fetch", ..] = args {
                 let mut s = self.state();
                 if s.fetch_hangs_left > 0 {
@@ -1265,19 +1369,29 @@ impl Host for FakeHost {
         self.state().gitleaks_missing.then(|| "gitleaks cannot be started (not found)".to_string())
     }
 
+    /// What remote holds, as `ls-remote` lists it: this clone has each commit.
+    fn published(&self, cwd: &str, _commit: &str, origin: &OriginUrls) -> Result<Published, OrchestratorError> {
+        let listed = origin_read(self, cwd, &["ls-remote", "--heads", "--tags", "origin"], None)?;
+        let tips = listed.lines().filter_map(|line| Some(line.split_once('\t')?.0.to_string())).collect();
+        Ok(Published { urls: origin.clone(), tips, not_fetched: None })
+    }
+
     fn scan_secrets(
         &self,
         _cwd: &str,
         commit: &str,
         base: &str,
-        scanned: Scanned,
+        scanned: Scanned<'_>,
         report_path: &str,
     ) -> Result<Vec<Leak>, OrchestratorError> {
         let mut s = self.state();
         s.scans.push(Scan {
             commit: commit.to_string(),
             base: base.to_string(),
-            scanned,
+            published: match scanned {
+                Scanned::Unpublished(published) => Some(published.clone()),
+                Scanned::SinceBase => None,
+            },
             report_path: report_path.to_string(),
         });
         if !s.leaks.is_empty() {
@@ -1324,9 +1438,39 @@ impl Host for FakeHost {
         Ok(leaks)
     }
 
-    fn is_worktree(&self, _cwd: &str, path: &str) -> Result<bool, OrchestratorError> {
+    /// The path as given, as resolve_dir's; no path is taken for missing.
+    fn physical_dir(&self, path: &str) -> Result<Option<String>, OrchestratorError> {
+        Ok(Some(path.to_string()))
+    }
+
+    /// The paths as given, as physical_dir's.
+    fn physical_dirs(&self, paths: &[&str]) -> Result<Vec<String>, OrchestratorError> {
+        Ok(paths.iter().map(|path| path.to_string()).collect())
+    }
+
+    /// None: no rebase or bisect is modelled.
+    fn branches_in_progress(&self, trees: &[&str]) -> Result<Vec<Vec<String>>, OrchestratorError> {
+        Ok(vec![vec![]; trees.len()])
+    }
+
+    /// The vanished worktree that holds branch, until `git worktree prune` forgets it.
+    fn gone_worktree_holding(&self, _cwd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
         let s = self.state();
-        Ok(s.worktrees.contains_key(path) && !s.vanished_worktrees.contains(path))
+        Ok(s.vanished_worktrees.iter().find(|p| s.worktrees.get(*p).is_some_and(|held| held == branch)).cloned())
+    }
+
+    /// The run directories in `files`.
+    fn other_runs_with_key(&self, cwd: &str, run_id: &str) -> Result<Vec<String>, OrchestratorError> {
+        let s = self.state();
+        let runs = format!("{cwd}/{RUNS_DIR}/");
+        let ids = s.files.keys().filter_map(|path| path.strip_prefix(&runs)?.split_once('/').map(|(id, _)| id));
+        let others: BTreeSet<&str> = ids.filter(|id| *id != run_id && run_key(id) == run_key(run_id)).collect();
+        Ok(others.into_iter().map(String::from).collect())
+    }
+
+    fn worktree_at(&self, _cwd: &str, path: &str) -> Result<Option<String>, OrchestratorError> {
+        let s = self.state();
+        Ok((s.worktrees.contains_key(path) && !s.vanished_worktrees.contains(path)).then(|| path.to_string()))
     }
 
     fn gh_run(&self, _cwd: &str, args: &[&str]) -> Result<Completed, OrchestratorError> {
@@ -1486,9 +1630,18 @@ impl Host for FakeHost {
         Ok(memory_runs::run_files(&s.files, |path| s.mtimes.get(path).copied().unwrap_or(0), run_dir))
     }
 
-    fn session_log(&self, name: &str, session: &str) -> Result<Option<Vec<u8>>, OrchestratorError> {
-        let s = self.state();
-        Ok(s.session_logs.get(&(name.to_string(), session.to_string())).map(|log| log.clone().into_bytes()))
+    fn session_log(&self, name: &str, session: &str, lines: Option<u32>) -> Result<Option<Vec<u8>>, OrchestratorError> {
+        let mut s = self.state();
+        s.session_logs_read.push((name.to_string(), session.to_string()));
+        if let Some(error) = &s.session_logs_error {
+            return Err(OrchestratorError(error.clone()));
+        }
+        let log = s.session_logs.get(&(name.to_string(), session.to_string()));
+        Ok(log.map(|log| {
+            let kept: Vec<&str> = log.split_inclusive('\n').collect();
+            let first = lines.map_or(0, |n| kept.len().saturating_sub(n as usize));
+            kept[first..].concat().into_bytes()
+        }))
     }
 }
 

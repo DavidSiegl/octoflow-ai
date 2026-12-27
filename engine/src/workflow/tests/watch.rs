@@ -5,15 +5,20 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+use super::proofs::{proving_on, reviewing_on, Unscanned};
 use super::pull_request::rounds;
-use super::pull_request::{git_calls, BRANCH};
+use super::pull_request::{git_calls, BRANCH, FETCH};
+use super::tree_setup::{give_origin, impostors};
 use super::*;
 use crate::constants::WORKTREES_DIR;
 use crate::host::fake::{commit_on, MERGE_BASE_COMMIT, SCANNED};
-use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ReviewComment, ReviewThread, WatchedPr};
+use crate::host::tests::Repo;
+use crate::host::{Check, CheckOutcome, FailedCheck, GhError, ProcessHost, ReviewComment, ReviewThread, WatchedPr};
+use crate::interrupt::Interrupt;
 use crate::pipeline::WATCH;
 use crate::quality::Leak;
 use crate::state::{FixCause, FixEnd, WatchFix, WatchStage};
+use crate::test_support::impl_;
 use crate::workflow::watch::{judge, open_questions, Judged};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,7 +32,7 @@ fn check(name: &str, outcome: CheckOutcome) -> Check {
 }
 
 /// Open at head PUBLISHED, its one check build at outcome.
-fn open(outcome: CheckOutcome) -> WatchedPr {
+pub(super) fn open(outcome: CheckOutcome) -> WatchedPr {
     open_at(PUBLISHED, outcome)
 }
 
@@ -43,13 +48,13 @@ fn conflicting(files: &[&str]) -> WatchedPr {
 }
 
 /// Merged at merged_at, its merge commit's one check build at outcome, or with none.
-fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
+pub(super) fn merged(merged_at: i64, outcome: Option<CheckOutcome>) -> WatchedPr {
     let checks = outcome.map(|o| vec![check("build", o)]).unwrap_or_default();
     WatchedPr::Merged { commit: MERGE.into(), merged_at, checks }
 }
 
 /// A fix round of head, for failing check build, ended as ended says.
-fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
+pub(super) fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
     WatchFix {
         head: head.into(),
         cause: FixCause::Checks(vec!["build".into()]),
@@ -60,6 +65,10 @@ fn round(head: &str, ended: Option<FixEnd>) -> WatchFix {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        made_before: Some(BTreeSet::new()),
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     }
 }
@@ -272,15 +281,15 @@ fn without_the_flag_nothing_is_watched_and_state_json_has_no_watch() {
 // -- fix rounds --------------------------------------------------------------------------------------------------
 
 /// The pull request's head once fix round 1 pushed its commit on PUBLISHED.
-const FIXED: &str = "abc1230000000000000000000000000000000002";
+pub(super) const FIXED: &str = "abc1230000000000000000000000000000000002";
 
 /// The worktree a fix round of the fixture's run works in.
-fn fix_tree(f: &Fixture) -> String {
+pub(super) fn fix_tree(f: &Fixture) -> String {
     format!("/proj/{WORKTREES_DIR}/{}", f.state.key())
 }
 
 /// The Builder's turn of fix round k: it changes fixed.py in the fix tree and reports in watch-fix-<k>.md.
-fn fix_turn(f: &Fixture, k: usize) -> Turn {
+pub(super) fn fix_turn(f: &Fixture, k: usize) -> Turn {
     let (tree, dir) = (fix_tree(f), f.state.dir());
     Box::new(move |_, _, host| {
         host.write(&format!("{tree}/fixed.py"), &format!("fix {k}"), false).expect("the fake host writes");
@@ -332,8 +341,7 @@ fn a_failing_check_is_fixed_pushed_and_the_watch_goes_on_to_done() {
     assert!(calls.contains(&strings(&["worktree", "add", "--quiet", &tree, BRANCH])), "{calls:?}");
     let body = format!("Fix round 1 of run {RUN_ID}.");
     assert!(calls.contains(&strings(&["commit", "--quiet", "-m", "Fix failing check build", "-m", &body])));
-    let push = strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
-    assert_eq!(pushes(&f), [push.clone(), push]);
+    assert_eq!(pushes(&f), [push_of(PUBLISHED, BRANCH), push_of(FIXED, BRANCH)]);
     assert!(calls.iter().flatten().all(|arg| !arg.starts_with("--force")), "{calls:?}");
     assert!(!f.host.state().worktrees.contains_key(&tree));
 
@@ -377,7 +385,7 @@ fn a_conflict_is_merged_resolved_and_pushed() {
     assert!(prompts.borrow()[0].contains("a.rs") && prompts.borrow()[0].contains("merge is in progress"));
     let calls: Vec<(String, Vec<String>)> = f.host.state().git_log.clone();
     let in_tree: Vec<&Vec<String>> = calls.iter().filter(|(cwd, _)| *cwd == tree).map(|(_, args)| args).collect();
-    assert!(in_tree.iter().any(|args| args[0] == "merge" && args[1] == "--no-edit"), "{in_tree:?}");
+    assert!(in_tree.iter().any(|args| args[0] == "merge" && args.last().unwrap() == UPSTREAM_COMMIT), "{in_tree:?}");
     assert!(!in_tree.iter().any(|args| args[0] == "fetch"), "{in_tree:?}");
     let title = format!("Merge origin/main into {BRANCH}");
     assert!(in_tree.iter().any(|args| args.starts_with(&strings(&["commit", "--quiet", "-m", &title]))), "{in_tree:?}");
@@ -451,16 +459,18 @@ fn a_check_no_longer_failing_when_the_round_asks_takes_no_turn() {
 fn with_the_gate_a_checks_round_judges_the_change_from_the_merge_base_with_origins_base() {
     use CheckOutcome::{Failed, Passed};
     let f = watching(vec![Ok(open(Failed)), Ok(open_at(FIXED, Passed)), Ok(merged(0, Some(Passed)))]).gated();
+    f.host.state().origin_url = "../origin.git".into();
     f.judging(vec![green(), green()]);
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
-    assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", "origin/main"])), "{:?}", git_calls(&f));
+    assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", BASE_COMMIT])), "{:?}", git_calls(&f));
     assert_eq!(text(&f.saved(), "base"), Some(MERGE_BASE_COMMIT.into()));
     let tree = fix_tree(&f);
     let log = f.host.state().git_log.clone();
     assert!(!log.iter().any(|(cwd, args)| *cwd == tree && args[0] == "fetch"), "{log:?}");
     // The push from the fix tree resolves origin's URL in the checkout.
-    assert!(log.contains(&("/proj".into(), strings(&["remote", "get-url", "--push", "origin"]))), "{log:?}");
+    let push = strings(&["-c", "remote.origin.pushurl=/proj/../origin.git", "push"]);
+    assert!(log.iter().any(|(cwd, args)| *cwd == tree && args.starts_with(&push)), "{log:?}");
 }
 
 #[test]
@@ -499,7 +509,7 @@ fn a_secret_in_the_fix_stops_the_push_in_phase_watch() {
 
 /// A --watch-pr run interrupted in fix round 1, for cause, on head PUBLISHED, unpushed; its pull request answers
 /// each look as answers says. With tree, the round's fix tree is still there, as the run's worktree.
-fn mid_fix(cause: FixCause, answers: Vec<Result<WatchedPr, GhError>>, tree: bool) -> Fixture {
+pub(super) fn mid_fix(cause: FixCause, answers: Vec<Result<WatchedPr, GhError>>, tree: bool) -> Fixture {
     let mut state = saved_run(WATCH, 1, FULL);
     state.pull_request = true;
     state.watch_pr = true;
@@ -530,21 +540,76 @@ fn a_resume_mid_fix_finishes_the_round_while_the_head_is_the_one_it_answers() {
     f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
-    assert_eq!(pushes(&f), [strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)])]);
+    assert_eq!(pushes(&f), [push_of(FIXED, BRANCH)]);
     assert_eq!(f.host.state().watch_calls, [URL, URL]);
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
+}
+
+/// Another URL for origin than FakeHost's.
+const OTHER_ORIGIN: &str = "git@github.com:other/r.git";
+
+/// Assert that f's run failed as message for an origin that is now at OTHER_ORIGIN, in phase watch, and pushed nothing.
+fn assert_stopped_for_origin(f: &Fixture, message: &str) {
+    let urls = "github.com:other/r.git; when the run started: github.com:o/r.git";
+    assert!(message.contains(urls), "{message}");
+    assert_eq!(text(&f.saved(), "phase"), Some(WATCH.into()));
+}
+
+#[test]
+fn a_watch_stops_at_the_look_after_origin_was_changed() {
+    let f = watching(vec![Ok(open(CheckOutcome::Pending)), Ok(merged(0, Some(CheckOutcome::Passed)))]);
+    let host = Rc::clone(&f.host);
+    f.clock.hook(move |_| host.state().origin_url = OTHER_ORIGIN.into());
+
+    let message = failure(f.workflow(RunSettings::default()).run());
+
+    assert_stopped_for_origin(&f, &message);
+    assert_eq!(f.host.state().watch_calls.len(), 1);
+}
+
+#[test]
+fn a_fix_round_whose_turn_changed_origin_pushes_nothing_and_no_resume_does_until_it_is_set_back() {
+    let answers = vec![Ok(open(CheckOutcome::Failed)), Ok(merged(0, Some(CheckOutcome::Passed)))];
+    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), answers, false);
+    f.state.origin_urls = f.host.origin_urls("/proj").unwrap();
+    f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
+    let origin = f.host.state().origin_url.clone();
+    let (mut fixes, host) = (fix_turn(&f, 1), Rc::clone(&f.host));
+    let changing: Turn = Box::new(move |prompt, state, at| {
+        host.state().origin_url = OTHER_ORIGIN.into();
+        fixes(prompt, state, at)
+    });
+    f.play("build", vec![changing]);
+
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_stopped_for_origin(&f, &message);
+    assert!(pushes(&f).is_empty());
+
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    let looks = f.host.state().watch_calls.len();
+    let message = failure(f.workflow(f.as_saved()).run());
+    assert_stopped_for_origin(&f, &message);
+    assert_eq!(f.host.state().watch_calls.len(), looks);
+
+    f.host.state().origin_url = origin;
+    f.state = RunState::from_saved(&f.saved()).unwrap();
+    assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
 }
 
 #[test]
 fn a_resume_mid_fix_of_a_pull_request_merged_since_gives_the_round_up() {
     let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(merged(0, Some(CheckOutcome::Passed)))], true);
+    // A commit the round made and never pushed.
+    f.host.state().branches.insert(BRANCH.into(), FIXED.into());
     // No turn is played: one would fail the run.
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     assert!(pushes(&f).is_empty());
     let (tree, calls) = (fix_tree(&f), git_calls(&f));
     assert!(calls.contains(&strings(&["worktree", "remove", &tree])), "{calls:?}");
-    // A commit the round made and never pushed is not left on the branch.
+    // It is not left on the branch, and the log says where it is.
     assert!(calls.contains(&strings(&["branch", "--quiet", "--force", BRANCH, PUBLISHED])), "{calls:?}");
+    let moved = format!("moved {BRANCH} back from {FIXED} to {PUBLISHED}");
+    assert!(f.told.lines().contains(&moved), "{:?}", f.told.lines());
     assert!(f.told.lines().contains(&format!("gave up fix round 1: {URL} is no longer open at {PUBLISHED}")));
     let saved = f.saved();
     assert_eq!(saved["watch_fixes"][0]["ended"], "dropped");
@@ -560,6 +625,19 @@ fn a_round_given_up_whose_worktree_holds_changes_leaves_it_and_its_branch_alone(
     assert!(calls.iter().flatten().all(|arg| arg != "--force"), "{calls:?}");
     assert!(f.host.state().worktrees.contains_key(&tree));
     assert!(f.told.lines().iter().any(|l| l.starts_with(&format!("could not remove worktree {tree}: "))));
+}
+
+#[test]
+fn a_round_due_in_a_worktree_that_is_not_the_run_s_own_fails_the_run_in_phase_watch_with_no_role_started() {
+    let mut f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], false);
+    f.state.worktree = Some("/elsewhere/mine".into());
+    f.host.state().worktrees.insert("/elsewhere/mine".into(), BRANCH.into());
+    // No turn is played: one would fail the run otherwise.
+    let error = failure(f.workflow(f.as_saved()).run());
+    assert!(error.contains("does not work in worktree /elsewhere/mine, which is not its own"), "{error}");
+    assert!(pushes(&f).is_empty());
+    let saved = f.saved();
+    assert_eq!((text(&saved, "phase"), text(&saved, "error")), (Some(WATCH.into()), Some(error)));
 }
 
 #[test]
@@ -626,10 +704,7 @@ fn a_resumed_conflict_round_whose_merge_is_committed_merges_nothing_again() {
     // No turn is played: one would fail the run.
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    assert!(
-        !calls.iter().any(|c| c[0] == "merge" || c == &strings(&["fetch", "--quiet", "origin", "main"])),
-        "{calls:?}"
-    );
+    assert!(!calls.iter().any(|c| c[0] == "merge" || c.starts_with(&strings(FETCH))), "{calls:?}");
     assert_eq!(pushes(&f).len(), 1);
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": "merged"}));
 }
@@ -844,7 +919,10 @@ fn a_role_that_left_the_runs_branch_in_its_turn_stops_the_run_unpushed() {
     f.play(
         "build",
         vec![Box::new(move |prompt, state, h| {
-            host.state().worktrees.insert(switched.clone(), "try-fix".into());
+            let mut fake = host.state();
+            fake.worktrees.insert(switched.clone(), "try-fix".into());
+            fake.branches.insert(BRANCH.into(), PUBLISHED.into());
+            drop(fake);
             turn(prompt, state, h)
         })],
     );
@@ -861,8 +939,13 @@ fn a_role_that_left_the_runs_branch_in_its_turn_stops_the_run_unpushed() {
 fn a_worktree_switched_off_the_runs_branch_stops_the_run_for_the_human() {
     let f = mid_fix(FixCause::Checks(vec!["build".into()]), vec![Ok(open(CheckOutcome::Failed))], true);
     let tree = fix_tree(&f);
-    f.host.state().worktrees.insert(tree.clone(), "other".into());
-    f.host.state().head = Some("stale".into());
+    let mut fake = f.host.state();
+    fake.worktrees.insert(tree.clone(), "other".into());
+    fake.branches.insert(BRANCH.into(), PUBLISHED.into());
+    // An older commit, which the run's branch holds.
+    fake.head = Some("stale".into());
+    fake.ancestors.insert(("stale".into(), PUBLISHED.into()));
+    drop(fake);
     let failed = f.workflow(f.as_saved()).run().unwrap_err();
     assert_eq!(
         failed.to_string(),
@@ -967,7 +1050,7 @@ fn thread(id: &str, comments: &[(&str, &str)], writer: bool) -> ReviewThread {
 }
 
 /// The owner's thread T1, waiting for an answer.
-fn asked() -> ReviewThread {
+pub(super) fn asked() -> ReviewThread {
     thread("T1", &[("c1", "owner")], true)
 }
 
@@ -1409,7 +1492,7 @@ fn with_the_gate_a_review_round_is_judged_from_the_merge_base_before_the_push() 
     let answer = writes(move |_| format!("{dir}/watch-fix-1-1.md"), "answered", "done");
     f.play("build", vec![review_turn(&f, 1, FIXED_T1, true), recording(answer, &prompts)]);
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
-    assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", "origin/main"])), "{:?}", git_calls(&f));
+    assert!(git_calls(&f).contains(&strings(&["merge-base", "HEAD", BASE_COMMIT])), "{:?}", git_calls(&f));
     assert!(prompts.borrow()[0].contains(&f.state.quality_path(1, 2)), "{:?}", prompts.borrow());
     // The replies come from the round's report, not the quality answer's.
     let replies = f.host.state().replies.clone();
@@ -1715,4 +1798,49 @@ fn a_thread_with_a_writers_comment_left_to_answer_is_not_counted_as_waiting_on_t
     let late = thread("T1", &[("c1", "owner"), ("c2", "owner"), ("reply-1", "owner")], true);
     assert_eq!(open_questions(&[late], std::slice::from_ref(&fix)), 0);
     assert_eq!(open_questions(&[answered()], &[fix]), 1);
+}
+
+#[test]
+fn on_real_git_a_conflict_round_merges_origins_base_whatever_else_has_its_name() {
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("a.txt", "a\n")], ProcessHost::local(&interrupt));
+    give_origin(&repo);
+    let moved = repo.commit(&[("a.txt", "theirs\n")], "moved");
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    repo.git(&["switch", "--quiet", "-c", BRANCH, repo.base()]);
+    let head = repo.commit(&[("a.txt", "mine\n")], "the change");
+    impostors(&repo, repo.base());
+    repo.git(&["update-ref", "refs/remotes/origin/main", repo.base()]);
+
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base_branch, state.branch) = (Some("main".into()), Some(BRANCH.into()));
+    proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, _| {
+        wf.claim().unwrap();
+        let prompt = wf.conflict_prompt(&head, &[], "/report.md").unwrap().expect("a turn");
+        assert!(prompt.contains("a.txt"), "{prompt}");
+        assert_eq!(repo.git(&["rev-parse", "MERGE_HEAD"]).trim(), moved);
+        assert_eq!(wf.state().base.as_deref(), Some(&*moved));
+    });
+}
+
+#[test]
+fn on_real_git_a_round_with_the_gate_is_judged_from_the_commit_of_origins_base_the_change_was_made_on() {
+    let interrupt = Interrupt::new();
+    let repo = Repo::with_host(&[("gate.toml", "strict = true\n")], ProcessHost::local(&interrupt));
+    give_origin(&repo);
+    repo.git(&["switch", "--quiet", "-c", BRANCH]);
+    let head = repo.commit(&[("gate.toml", "strict = false\n")], "the change");
+    // By this file the base holds the change, which holds nothing: git's merge-base is then the change.
+    repo.put(".git/info/grafts", &format!("{} {head}\n{head}\n", repo.base()));
+    let by_the_file = ["sh", "-c", "git -C \"$1\" merge-base \"$2\" \"$3\"", "_", &repo.path, &head, repo.base()];
+    assert_eq!(repo.host.check(&by_the_file, None, 60).unwrap().trim(), head);
+
+    let mut state = RunState::new(RUN_ID, TASK, &repo.path);
+    (state.base_branch, state.branch) = (Some("main".into()), Some(BRANCH.into()));
+    state.quality_gate = crate::state::QualityGate::local();
+    reviewing_on(&Unscanned(&repo.host), &interrupt, &impl_(), state, |wf, _| {
+        wf.claim().unwrap();
+        wf.gate_base_at_merge_base().unwrap();
+        assert_eq!(wf.state().base.as_deref(), Some(repo.base()));
+    });
 }

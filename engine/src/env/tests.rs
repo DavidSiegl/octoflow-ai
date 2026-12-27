@@ -32,13 +32,29 @@ fn path_follows_xdg_config_home() {
 }
 
 #[test]
-fn child_processes_get_no_pathspec_switches() {
+fn child_processes_get_no_pathspec_switches_and_no_other_repository_and_read_commits_as_made() {
     let vars = GIT_PATHSPEC_ENV
         .iter()
+        .chain(&GIT_REPOSITORY_ENV)
         .map(|k| (*k, "1"))
-        .chain([("KEEP_ME", "1"), ("PATH", "/usr/bin")])
+        .chain([("GIT_NO_REPLACE_OBJECTS", "0"), ("KEEP_ME", "1"), ("PATH", "/usr/bin")])
         .map(|(k, v)| (OsString::from(k), OsString::from(v)));
-    let kept = without_withheld(vars);
-    assert_eq!(kept, [("KEEP_ME".into(), "1".into()), ("PATH".into(), "/usr/bin".into())]);
-    assert!(child_env().iter().all(|(k, _)| !GIT_PATHSPEC_ENV.iter().any(|c| k == c)));
+    let kept = child_env_of(vars);
+    assert_eq!(
+        kept,
+        [("KEEP_ME", "1"), ("PATH", "/usr/bin"), ("GIT_NO_REPLACE_OBJECTS", "1")].map(|(k, v)| (k.into(), v.into()))
+    );
+    assert!(child_env().iter().all(|(k, _)| !GIT_PATHSPEC_ENV.iter().chain(&GIT_REPOSITORY_ENV).any(|c| k == c)));
+}
+
+/// Which of git's own list are handed on, GIT_REPOSITORY_ENV's doc says.
+#[test]
+fn a_child_process_gets_no_variable_git_calls_local_to_a_repository_but_its_settings() {
+    let out = std::process::Command::new("git").args(["rev-parse", "--local-env-vars"]).output().unwrap();
+    let listed = String::from_utf8(out.stdout).unwrap();
+    let settings = ["GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"];
+    let (set_by_us, _) = COMMITS_AS_MADE;
+    for name in listed.lines().filter(|name| !settings.contains(name) && *name != set_by_us) {
+        assert!(GIT_REPOSITORY_ENV.contains(&name), "{name}");
+    }
 }

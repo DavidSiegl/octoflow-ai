@@ -116,3 +116,21 @@ fn every_directory_of_a_checkout_that_holds_runs_is_found_from_each() {
     let outside = repo.host.resolve_dir(&outside.path()).unwrap();
     assert_eq!(project_dirs(&repo.host, &outside).unwrap(), [outside]);
 }
+
+#[test]
+fn a_command_about_a_run_of_the_checkout_names_the_directory_the_run_is_in() {
+    let repo = Repo::new(&[("pkg/a.txt", "a\n")]);
+    let top = repo.host.resolve_dir(&repo.path).unwrap();
+    let pkg = format!("{top}/pkg");
+    for dir in [&top, &pkg] {
+        save_run(dir, false);
+        put(&format!("{dir}/.octoflow-ai/.gitignore"), "*\n");
+    }
+    let given = RunCommands::new("octoflow", &["--machine".into(), "box".into(), "--cwd".into(), "here".into()]);
+    for (dir, other) in [(&top, &pkg), (&pkg, &top)] {
+        let runs = checkout_runs(&repo.host, dir).unwrap();
+        let commands: Vec<String> = runs.iter().map(|run| run.commands(&given).on_run("close", RUN)).collect();
+        let expected = ["here", other].map(|cwd| format!("octoflow close k1a2b3 --machine box --cwd {cwd}"));
+        assert_eq!(commands, expected, "from {dir}");
+    }
+}

@@ -6,7 +6,8 @@ use std::cell::RefCell;
 use super::*;
 use crate::error::OrchestratorError;
 use crate::host::fake::commit_on;
-use crate::host::{GhError, ORIGIN_LOOKUP_FAILED};
+use crate::host::GhError;
+use crate::origin_failure::ORIGIN_LOOKUP_FAILED;
 
 /// The default run with one review round per verdict, each Builder turn changing /proj/limiter.py.
 pub(super) fn rounds(verdicts: &[&str]) -> Script {
@@ -17,12 +18,22 @@ pub(super) fn rounds(verdicts: &[&str]) -> Script {
 
 pub(super) const BRANCH: &str = "orchestrator/add-a-token-bucket-rate-limiter-a1b2c3";
 
+/// The git commands f's run started, in order, but for its looks at origin's URLs, which it takes again and again
+/// (Host::origin_urls).
 pub(super) fn git_calls(f: &Fixture) -> Vec<Vec<String>> {
-    f.host.state().git_calls.clone()
+    let looks = [strings(&["remote", "get-url", "--all"]), strings(&["remote", "get-url", "--push", "--all"])];
+    let calls = f.host.state().git_calls.clone();
+    calls.into_iter().filter(|call| !looks.iter().any(|look| call.starts_with(look))).collect()
 }
 
-fn position(calls: &[Vec<String>], call: &[&str]) -> usize {
-    calls.iter().position(|c| *c == strings(call)).unwrap_or_else(|| panic!("no git {call:?} in {calls:?}"))
+fn position(calls: &[Vec<String>], start: &[&str]) -> usize {
+    calls.iter().position(|c| c.starts_with(&strings(start))).unwrap_or_else(|| panic!("no git {start:?} in {calls:?}"))
+}
+
+/// Where in calls commit was pushed to BRANCH.
+fn position_of_push(calls: &[Vec<String>], commit: &str) -> usize {
+    let push = push_of(commit, BRANCH);
+    calls.iter().position(|c| *c == push).unwrap_or_else(|| panic!("no git {push:?} in {calls:?}"))
 }
 
 #[test]
@@ -30,11 +41,11 @@ fn approved_change_becomes_a_pull_request() {
     let f = Fixture::new(rounds(&[APPROVE]));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    assert!(calls.contains(&strings(&["switch", "-c", BRANCH])));
+    assert!(calls.contains(&strings(&["switch", "-c", BRANCH, BASE_COMMIT])));
     let commit = calls.iter().find(|c| c[0] == "commit").unwrap();
     let m = commit.iter().position(|a| a == "-m").unwrap();
     assert_eq!(commit[m + 1], "Add a token-bucket rate limiter");
-    assert!(calls.contains(&strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)])));
+    assert!(calls.contains(&push_of(&commit_on(BASE_COMMIT), BRANCH)));
     let host = f.host.state();
     let pr = &host.prs[0];
     assert_eq!((pr.base.as_str(), pr.head.as_str(), pr.draft), ("main", BRANCH, false));
@@ -139,6 +150,18 @@ fn an_origin_gh_finds_no_repository_at_is_refused_before_the_interview_in_place_
     }
 }
 
+#[test]
+fn an_origin_whose_login_is_not_clear_is_refused_without_its_url() {
+    let f = Fixture::new(vec![("spec", vec![])]);
+    f.host.state().origin_url = "https://user:hunter2/x@git.example/o/r.git".into();
+    f.host.state().github_repository = Ok(None);
+    let message = failure(f.workflow(RunSettings::default()).run());
+    assert!(message.contains("at origin, a URL that is not shown, as it may hold a login, to open"), "{message}");
+    for (path, text) in &f.host.state().files {
+        assert!(!text.contains("hunter2"), "{path}: {text}");
+    }
+}
+
 /// gh's failure to look origin up while GitHub cannot be reached, as Host::github_repository words it.
 fn no_answer() -> GhError {
     GhError::Failed(OrchestratorError(format!("{ORIGIN_LOOKUP_FAILED}: error connecting to api.github.com")))
@@ -210,9 +233,9 @@ fn an_approved_run_that_changed_nothing_tracked_opens_no_pull_request_and_leaves
         (text(&saved, "phase"), text(&saved, "error"), text(&saved, "branch"), saved.get("nothing_to_publish")),
         (Some("done".into()), None, None, Some(&Value::Bool(true)))
     );
-    let said = "nothing tracked changed since the base, so there was nothing to publish";
+    let said = "the run changed nothing git tracks, so there was nothing to publish";
     assert!(f.told.lines().iter().any(|l| l.contains(said)), "{:?}", f.told.lines());
-    assert!(summary.contains("- **Pull request:** none: nothing tracked changed"), "{summary}");
+    assert!(summary.contains("- **Pull request:** none: the run changed nothing git tracks"), "{summary}");
     assert!(f.herdr.state().calls.contains(&Call::Close { workspace: "w1".into() }));
 }
 
@@ -263,9 +286,14 @@ fn no_pr_neither_fetches_nor_merges_even_when_origin_moved() {
 // -- The base branch is brought up to origin's before the interview and the branch, and merged in
 // before the push. ------------------------------------------------------------------------------------------------
 
-pub(super) const FETCH: &[&str] = &["fetch", "--quiet", "origin", "main"];
-pub(super) const FAST_FORWARD: &[&str] = &["merge", "--ff-only", "--quiet", "origin/main"];
-pub(super) const MERGE: &[&str] = &["merge", "--no-edit", "--quiet", "origin/main"];
+pub(super) const FETCH: &[&str] =
+    &["fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"];
+/// What git is asked after FETCH: the commit it brought.
+const FETCHED: &[&str] = &["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"];
+/// How a fast-forward to origin's base begins; the commit follows.
+pub(super) const FAST_FORWARD: &[&str] = &["merge", "--ff-only", "--quiet"];
+/// How a merge of origin's base begins; its message and the commit follow.
+pub(super) const MERGE: &[&str] = &["merge", "--no-log", "--quiet", "-m"];
 
 /// The default run approved, or ending with verdict, its turns replaced where given.
 fn script(spec: Option<Turn>, build: Option<Turn>, review: Option<Turn>, verdict: &str) -> Script {
@@ -300,7 +328,8 @@ fn base_is_fast_forwarded_before_the_interview() {
     let f = Fixture::on(Rc::new(host), new_state(), script(Some(watching), None, None, APPROVE));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let (calls, head) = at_interview.borrow()[0].clone();
-    assert_eq!(calls[position(&calls, FETCH) + 1], strings(FAST_FORWARD));
+    let fetch = position(&calls, FETCH);
+    assert_eq!(calls[fetch + 1..fetch + 3], [strings(FETCHED), strings(&[FAST_FORWARD, &[UPSTREAM_COMMIT]].concat())]);
     assert_eq!(head.as_deref(), Some(UPSTREAM_COMMIT));
 }
 
@@ -312,7 +341,8 @@ fn fetch_failure_stops_before_the_interview() {
     let message = failure(f.workflow(RunSettings::default()).run());
     assert!(
         message.contains(
-            "could not fetch main from origin: git -C /proj fetch --quiet origin main failed: fatal: couldn't find"
+            "could not fetch main from origin: git -C /proj fetch --quiet --no-tags origin \
+             +refs/heads/main:refs/remotes/origin/main failed: fatal: couldn't find"
         ),
         "{message}"
     );
@@ -368,9 +398,7 @@ fn diverged_base_stops_before_the_interview() {
     let f = Fixture::on(Rc::new(host), new_state(), vec![("spec", vec![])]);
     let message = failure(f.workflow(RunSettings::default()).run());
     assert!(
-        message.contains(
-            "main has diverged from origin/main; reconcile it first. git merge --ff-only --quiet origin/main failed"
-        ),
+        message.contains("main has diverged from origin/main; reconcile it first. git merge --ff-only --quiet "),
         "{message}"
     );
     assert!(f.herdr.state().calls.is_empty());
@@ -384,8 +412,14 @@ fn base_is_fast_forwarded_again_before_branching() {
     let mut wf = f.workflow(RunSettings::default());
     assert_eq!(wf.run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    let switch = position(&calls, &["switch", "-c", BRANCH]);
-    assert_eq!(calls[switch - 2..switch], [strings(FETCH), strings(FAST_FORWARD)]);
+    let switch = position(&calls, &["switch", "-c", BRANCH, UPSTREAM_COMMIT]);
+    let before = [
+        strings(FETCH),
+        strings(FETCHED),
+        strings(&[FAST_FORWARD, &[UPSTREAM_COMMIT]].concat()),
+        strings(&["merge-base", "--is-ancestor", UPSTREAM_COMMIT, UPSTREAM_COMMIT]),
+    ];
+    assert_eq!(calls[switch - 4..switch], before);
     assert_eq!(wf.state().base.as_deref(), Some(UPSTREAM_COMMIT));
     assert!(seen.borrow()[0].contains(&format!("git diff --no-relative {UPSTREAM_COMMIT}")));
 }
@@ -395,7 +429,7 @@ fn switching_away_from_the_base_during_the_interview_is_refused() {
     let spec = after(|h| h.branch = "wip".into(), spec_turn());
     let f = Fixture::new(script(Some(spec), None, None, APPROVE));
     assert!(failure(f.workflow(RunSettings::default()).run()).contains("is on wip, not main"));
-    assert!(!git_calls(&f).contains(&strings(&["switch", "-c", BRANCH])));
+    assert!(!git_calls(&f).iter().any(|c| c[0] == "switch"));
 }
 
 #[test]
@@ -405,9 +439,10 @@ fn moved_base_is_merged_before_the_push() {
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
     let commit = calls.iter().position(|c| c[0] == "commit").unwrap();
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
+    let push = position_of_push(&calls, &format!("merge-{UPSTREAM_COMMIT}"));
     assert!(commit < position(&calls, MERGE));
     assert!(position(&calls, MERGE) < push);
+    assert_eq!(calls[position(&calls, MERGE)].last().unwrap(), UPSTREAM_COMMIT);
     let host = f.host.state();
     assert_eq!(host.head.as_deref(), Some(format!("merge-{UPSTREAM_COMMIT}").as_str()));
     assert!(!host.prs[0].draft);
@@ -423,21 +458,23 @@ fn base_already_merged_is_not_merged_again() {
     let f = Fixture::new(script(None, None, None, APPROVE));
     assert_eq!(f.workflow(RunSettings::default()).run(), verdict(APPROVE));
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
+    let push = position_of_push(&calls, &commit_on(BASE_COMMIT));
     // Publish finds the base in HEAD, so it has no merged base to save (Host::merge_upstream); the merge asks whether
     // one is already in progress, as a fix round's resume needs (Host::start_merge), then finds the base in HEAD too;
-    // then the branch's commit is read, for the secret scan before the push.
+    // then origin is asked what it has and the branch's commit is read, for the secret scan before the push.
     let branch_ref = format!("refs/heads/{BRANCH}");
     let before = [
         strings(FETCH),
-        strings(&["merge-base", "--is-ancestor", "origin/main", "HEAD"]),
+        strings(FETCHED),
+        strings(&["merge-base", "--is-ancestor", BASE_COMMIT, "HEAD"]),
         strings(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]),
-        strings(&["merge-base", "--is-ancestor", "origin/main", "HEAD"]),
+        strings(&["merge-base", "--is-ancestor", BASE_COMMIT, "HEAD"]),
+        strings(&["ls-remote", "--heads", "--tags", "origin"]),
         strings(&["rev-parse", "--verify", &branch_ref]),
     ];
-    assert_eq!(calls[push - 5..push], before);
+    assert_eq!(calls[push - 7..push], before);
     assert_eq!(f.saved().get("merged_base"), None);
-    assert!(!calls.contains(&strings(MERGE)));
+    assert!(!calls.iter().any(|c| c.starts_with(&strings(MERGE))));
 }
 
 /// A run whose base conflicts with the Builder's change when it publishes, ending with verdict in round 1; the
@@ -463,7 +500,7 @@ fn conflicting(verdict_word: &str) -> (Fixture, RunState) {
 fn conflict_is_aborted_and_opens_a_draft_that_says_so() {
     let (f, _) = conflicting(APPROVE);
     let calls = git_calls(&f);
-    let push = position(&calls, &["push", "--quiet", "--set-upstream", "origin", &refspec(BRANCH)]);
+    let push = position_of_push(&calls, &commit_on(BASE_COMMIT));
     assert!(position(&calls, MERGE) < position(&calls, &["merge", "--abort"]));
     assert!(position(&calls, &["merge", "--abort"]) < push);
     let host = f.host.state();

@@ -224,8 +224,8 @@ function CheckGroup({ heading, checks }: { heading: string; checks: SetupCheck[]
 }
 
 /** What setting up the local quality gate gave: a line for each file, wrote or kept as `octoflow doctor
- * --setup-gate` words them, under them each note of the gate's init, and that the files count once committed; the
- * error it failed with; or that it runs. */
+ * --setup-gate` words them, under them each note of the gate's init, and that the files count once committed and
+ * pushed; the error it failed with; or that it runs. */
 function GateSetup({ outcome }: { outcome: GateOutcome }) {
   return (
     <section aria-label="Quality gate">
@@ -249,8 +249,8 @@ function GateSetup({ outcome }: { outcome: GateOutcome }) {
             <p key={i}>{note}</p>
           ))}
           <p>
-            <code>--quality-gate local</code> reads these from a run's base commit: commit them for a run to be judged
-            by them.
+            <code>--quality-gate local</code> reads these from a run's base commit: commit them, and push them to
+            the base branch, for a run to be judged by them.
           </p>
         </>
       )}

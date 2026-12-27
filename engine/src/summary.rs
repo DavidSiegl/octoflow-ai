@@ -193,8 +193,8 @@ pub fn run_summary(state: &RunState, pipeline: &Pipeline, rounds: &[String], now
 
 /// The turn's "tokens", as state.json and metrics.json hold them: the tokens of the answers its agent gave from the
 /// turn's start to the second its handoff file was written, summed, from usage, Harness::session_usage of the session
-/// it ran in throughout; "unknown" when there is no such usage, or the turn's session or either end is not known, or
-/// not a time.
+/// it ran in throughout; "unknown" when there is no such usage, or one of those answers' tokens are not known, or the
+/// turn's session or either end is not known, or not a time.
 pub fn turn_tokens(turn: &TurnRecord, usage: Option<&[Usage]>) -> Value {
     let unknown = || Value::from("unknown");
     let Some(usage) = usage.filter(|_| turn.session.as_deref().is_some_and(|s| !s.is_empty())) else {
@@ -204,9 +204,9 @@ pub fn turn_tokens(turn: &TurnRecord, usage: Option<&[Usage]>) -> Value {
     let (Some(start), Some(end)) = (time(&turn.started_at), time(&turn.ended_at)) else { return unknown() };
     // The answers within [start, end + 1), the whole seconds compared with an answer's fractional time as floats.
     let (start, end) = (start as f64, (end + 1) as f64);
-    let total =
-        usage.iter().filter(|u| start <= u.when && u.when < end).fold(Tokens::default(), |sum, u| sum.plus(u.tokens));
-    total.to_json()
+    let mut answers = usage.iter().filter(|u| start <= u.when && u.when < end);
+    let total = answers.try_fold(Tokens::default(), |sum, u| Some(sum.plus(u.tokens?)));
+    total.map_or_else(unknown, |total| total.to_json())
 }
 
 /// metrics.json of a run that is done, at now, in seconds since the epoch: one object of the run's outcome, its

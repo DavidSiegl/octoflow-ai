@@ -8,7 +8,7 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Planned
 
-- **The e2e scenarios: what they do not record.** `engine/e2e/` runs 49 scenarios against the engine as a program and
+- **The e2e scenarios: what they do not record.** `engine/e2e/` runs 50 scenarios against the engine as a program and
   compares each with its recording (docs/architecture.md, Tests); a scenario's recording is a review of the engine's
   behaviour. Not covered, and accepted
   as known gaps (the user's ruling, 2026-11-11), since unit tests cover each harness's arguments and its token
@@ -51,6 +51,19 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 
 ## Open issues
 
+- **A fix round's checks count your unpushed commits as the run's.** Review 599, round 2, by reading:
+  `orchestrator_findings` (`engine/src/workflow/quality_rounds.rs`) holds the change against the spec from where the
+  run's own work starts, but in a watch's fix rounds from the run's base, which lies below commits the checkout held
+  before the run and had not pushed. Such a commit that adds a dependency passes the rounds before the pull request, and
+  in the first fix round is a dependency the spec does not name, which fails the gate and asks the Builder to take it
+  out. The base is taken there because it follows origin's base branch as that is merged in, which `start_commit` does
+  not. What would close it: a point for the fix rounds that leaves out both those commits and what a merge brought in.
+- **A resume can take a usage limit's old refusal for a new one.** Review 596, round 2, by reading: "`await_handoff`
+  starts with no wait, so after a resume's prompt the old refusal, if still the log's last line at the first idle poll,
+  starts a wait of its own (5 minutes, or a failure if its reset is over 6 hours off). The window is short: it needs the
+  agent idle again before claude has logged the prompt." What would close it: `await_handoff`
+  (`engine/src/workflow/turn.rs`) told of the refusal that `prompt_for` prompted the agent past, so that `poll_limit`
+  knows it (`UsageLimit::refused_at`) as it knows a try's.
 - **An upload follows a link above `attachments/`.** Found by reading, 2026-12-22 (`.scratch/todo/issues/210`): `save`
   (`engine/src/serve/attachments.rs`) opens `<run>/attachments` with `O_NOFOLLOW`, which holds for the last component
   only, so a link at `.octoflow-ai`, `runs` or the run's directory is followed. An agent that can write there can make
@@ -59,23 +72,16 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   leads out of `runs/`, by path, so not a linked `.octoflow-ai` or `runs`, nor a swap after it; `message_text` refuses
   such a file only once a message names it. What would close it: `save` given the project and the run id, and each
   directory below the project's real path opened from the one before with `O_DIRECTORY | O_NOFOLLOW`.
-- **Codex's question about a new hook swallows the role's prompt.** Found by a sample run, 2026-12-21, codex 0.179.0 and
-  herdr 0.9.1: after its folder question is answered, Codex asks whether to trust the `SessionStart` hook that herdr's
-  integration adds, herdr reports it idle meanwhile, and the prompt goes to the dialog. The run says the role is
-  working, and tells the human that it "is idle without writing" its file only after a while (`await_handoff`,
-  `engine/src/workflow/turn.rs`). `docs/usage.md` says to answer it beforehand. What would close it: herdr reporting
-  Codex blocked there, or `doctor` checking that the hook is trusted.
-- **A role's older session can replace a newer one.** Review 579, round 2, by reading: "the `Restarted` mark also fits an
-  agent an earlier orchestrator restarted and this pass found alive. If a human's `/clear` moved it from s1 to s2
-  unwatched and it quits before its prompt is taken, `keep_session` puts s1 back over the s2 `alive` just saved."
-  What would close it: `keep_session` (`engine/src/workflow/turn.rs`) restoring only when this pass started the fresh
-  agent.
-- **Two gaps around a directory kept apart below its checkout's top level.** Review 580, round 2, by reading: "when the
-  branch checked out is that of an apart directory's run, the error's `close` command carries this run's `--cwd`, where
-  that run is not found" (`base_to_take`, `engine/src/workflow.rs`); and "`project_dirs` does not list `.orchestrator`,
-  so an older engine's run live under the old name in a subdirectory is not seen from the top level"
-  (`engine/src/project_dir.rs`). What would close it: the advice naming the run's own directory; the second goes with
-  `old_project_dir`. Both end once no subdirectory holds runs from before a project was a whole checkout.
+- **A new session is lost when its agent exits in a block a resume finds it in.** Review 600, round 1, by reading: "an
+  agent found alive but blocked, moved to a new session unwatched, that exits in that block is never noted in the new
+  session, since `alive` looks again after `wait_out_block` and notes only what it then finds. The next start resumes the
+  older session." It needs an agent not yet prompted (`AgentRecord::unprompted`), the only one `alive`
+  (`engine/src/workflow/turn.rs`) waits out a block of. What would close it: `alive` noting the session it first finds
+  the agent in (`note_session`) before that wait, and `agent` reading the role's session after `alive`, not before.
+- **An older engine's run in a subdirectory is not seen from its checkout's top level.** Review 580, round 2, by
+  reading: "`project_dirs` does not list `.orchestrator`, so an older engine's run live under the old name in a
+  subdirectory is not seen from the top level" (`engine/src/project_dir.rs`). It goes with `old_project_dir`, and ends
+  once no subdirectory holds runs from before a project was a whole checkout.
 - **Other items of an agent's conversation are styled twice too.** Found in todo/208, in headless Chromium: Conversation
   (`ui/src/components/Conversation.tsx`) gives each list item its kind as a class, which `ItemView` also gives the
   element in it, so `.conversation .permission` (`ui/src/styles.css`) draws a permission in two boxes, and the rule that
@@ -144,6 +150,11 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   the value it set. Left out of origin-retry ticket 01 (2026-11-04). Would close with each write's retry made safe to
   repeat, then routed through `reaching_origin`. Decided against (the user's ruling, 2026-11-11): a run a write fails
   is resumed once origin is back, and making each write safe to repeat costs more than that resume.
+- **git's errors in another language are not recognised.** The engine tells an outage of origin, and names what is wrong
+  where it does not show git's own words, by phrases in English (`engine/src/origin_failure.rs`), and runs git in the
+  user's language. With another one it neither waits out an outage nor names the cause. Raised by cross-review 610
+  (R15, should-fix, by reading), left out of its change. Would close with the reads of origin run under
+  `LC_MESSAGES=C`, which changes the language of the errors shown whole.
 - **Host::fetch does not wait out an outage by itself.** Each caller wraps it in `reaching_origin`
   (`engine/src/workflow.rs`'s `fetch` and its other reads of origin, `cli/prune.rs`'s `prune_remote`), since a
   `Host` (`engine/src/host.rs`) has no clock to wait on and no human to tell; a new caller gets no retry unless it
@@ -270,19 +281,79 @@ is rewritten to say what is left. The quality gate's entries moved with it to
 - **`doctor` shows no gitleaks version.** It says only whether gitleaks is new enough for the secret scans: the check
   reuses `Host::gitleaks_problem`, the run's own, which looks for a flag in `gitleaks git --help` because a
   distribution's build may print no version number. Kept by choice (2026-10-24).
-- **The push's secret scan passes when git prints a warning.** Review 582 (F14), 2026-12-22, of `Host::scan_secrets`
-  (`engine/src/host/scan.rs`): "`gitleaks git` loses its findings the same way (observed: a commit with the key,
-  `GIT_TRACE=1`, exit 0)". gitleaks takes a git that writes to standard error for a failed one, logs "stderr is not
-  empty", reports `[]` and exits 0, so the commits are pushed unscanned. It does the same for a git that is killed
-  without printing anything. What would close it: the scan's log checked as `scan_text` does in
-  `both_runs_read_as_much`, against a second run or the scan's own `git log` (`allow_comments`), with the `GIT_TRACE`
-  variables unset.
+- **A publish fails where git pushes a submodule on demand by the run's branch.** Review 601 (F1), 2026-12-24, of
+  `Host::push_branch` (`engine/src/host.rs`): "with `push.recurseSubmodules=on-demand`, and a submodule holding
+  unpushed commits on a branch of the run's branch's name, git hands the refspec on to the submodule, where its source
+  must name a ref", so the push ends with exit 128, nothing pushed, and a resume fails the same way. It needs that
+  setting and that branch in the submodule: a submodule on another branch or a detached HEAD was refused before a push
+  named its commit too (tried with git 2.47.3). Pushing the submodule's commits by hand lets a resume through. What
+  would close it: the submodules pushed by a step of their own (`--recurse-submodules=only`) where the config asks for
+  it, once the commits it would publish are scanned for secrets, as the run's own are.
+- **A watch's fix round takes local commits the pull request lacks for its own.** Review 601 (F2), 2026-12-24, by
+  reading: with the run's branch at C, ahead of the pull request's head A, `Host::add_branch_worktree` keeps C. "In a
+  conflict round `conflict_prompt` (`engine/src/workflow/watch.rs`) takes any HEAD other than A for the round's own
+  merge and returns None, so nothing is merged; `push_fix` pushes C and logs 'fix round k pushed C' with the
+  conflict still there, a round of `max_watch_fixes` spent. In a round that is dropped, `end_fix_round` runs `git
+  branch --force <branch> A`, which takes C off the branch, leaving it to the reflog" (the log names it). C is a commit
+  made after the push, or during it, which the push logs. Likewise `push_fix` reads HEAD before `push_branch` reads the
+  branch, so a commit landing between the two is pushed while the round records the earlier one. What would close it: a
+  round that starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch`
+  returns.
+- **A run that ends after a fix round logs that it could not close its workspace.** Seen on herdr 0.9.1, 2026-12-25
+  (todo/218): `Workflow::end_fix_round` (`engine/src/workflow/watch.rs`) closes the round's workspace and leaves its id
+  in the state, so `end_done_run` (`engine/src/workflow.rs`) closes it again, and the log says "could not close herdr
+  workspace w4: herdr workspace_not_found: workspace w4 not found". Nothing is left open. What would close it:
+  `Agents::vacate` forgetting the place it closed too, as it does one it leaves open.
+- **A run resumed in its own workspace closes that at its end.** By reading, 2026-12-25 (todo/218): `end_done_run`
+  (`engine/src/workflow.rs`) calls `Agents::close`, which does not ask whether the orchestrator runs there. When no fix
+  round came between, the terminal the resume was typed in goes before the last line, the verdict with the pull
+  request's URL, is printed; the notification has told of the end by then. What would close it: the end leaving such a
+  workspace open, as a fix round does (`Agents::vacate`).
+- **A commit taken over with a conflict resolved can be asked for again.** In a watch's fix round whose role commits off
+  the run's branch, the human may cherry-pick one of the commits, resolving a conflict, and leave another out, then or
+  at a later stop. If the turn taken again then commits on top of them, the round asks for all of them. Once the human
+  has cherry-picked the rest, the first still counts as left out: its pick is another change than the commit, and was
+  made before the round last stopped, where `Workflow::not_taken_over` (`engine/src/workflow/off_branch.rs`) does not
+  look. So the round's turn is taken once more than needed, and its report is replaced by that turn's. Nothing is
+  missing from the push. What would close it: `Workflow::settle_left_out` enters into `WatchFix::went_without` only the
+  commits the branch still lacks, and those taken over are asked for no more, with a test of the above.
+- **A commit that the run's branch has as amended is asked for as it was.** In a watch's fix round whose role commits on
+  another branch, takes that commit to the run's branch and amends it there, the round stops and names the first
+  version, which the other branch still has. The human has nothing to take over, and a resume takes the round's turn
+  once more, its report replaced by that turn's. Where the role made another commit on the first version, the human who
+  cherry-picks that one alone pays the turn too. Nothing is missing from the push. The run does not judge whether the
+  amended commit has all of the first one's work (`Workflow::left_off`, `engine/src/workflow/off_branch.rs`).
+- **A fix round's error may name two branches with the same work.** It names one of them alone only where that one's
+  files, as it was left, have the work of each commit made in the round's worktree that the other has beside it, or of
+  what that commit was amended to, if that one has each file the commit changed as the commit left it, or in a state it
+  was in nowhere beneath it, and the run's branch, where the human is told, neither has that one's change nor ever had
+  that one itself, taken back or not (`Workflow::works_in`, `engine/src/workflow/off_branch.rs`). It names both where it
+  does not, or git cannot tell whether that one's files have the work: where a squash or a later commit changed the same
+  lines again, where one of the branches took work back, where an amended commit deleted or renamed a file that the
+  first version left there, whatever became of the work in it, or with git before 2.40. A human who takes over one of
+  the two then pays a turn, the report replaced by that turn's. So does one who takes over what a named commit was
+  amended to where git cannot tell that the run's branch has its work in the end, as where the same lines changed again
+  there, or with git before 2.40, and one who resolves a conflict in a commit whose author, date and subject another one
+  shares, made in the worktree or one that git still has by any ref or log, where that makes another change, or is a
+  merge or beneath the other, which git does not compare (`LeftOut::alike`): what it was amended to or replaced, a copy
+  that a rebase or a pick left with a conflict resolved, on whichever branch, or the human's own pick from before a turn
+  taken again, tried or kept, where that turn commits on top of the commit they picked. So does any conflict resolved
+  where git could not list what it has as the run stopped, as with an object missing beneath a branch, or a history that
+  takes it over a minute. A commit amended with its subject kept on a branch that is then rebased with a conflict
+  resolved is named beside the rebased one, and the human who takes over that one alone pays the turn too. A resume may
+  also stop a second time for the unnamed one, where the run's branch has the same lines changed again, took the work
+  back on purpose, or lacks a part of it that the named one has from the base. Nothing is missing from the push.
+- **A pushed branch gone from origin is not recognised in a clone that fetches only some branches.** Found
+  2026-12-24, by trying git 2.47.3: `Host::origin_upstream` (`engine/src/host.rs`) asks `for-each-ref` for the upstream,
+  which prints none for a branch the clone's fetch refspec leaves out, as in a `--single-branch` clone, though its config
+  names one. So a run started on such a branch after its pull request merged is refused as never pushed, where another
+  clone's is based on origin's default branch. What would close it: reading `branch.<name>.remote` and `.merge`.
 - **Proofs run after the last round's review too.** No Builder turn follows to read them; only the draft pull
   request's review shows them, and each may take `PROOF_TIMEOUT`. Kept: a demonstrated defect is what the human
   most needs to see in a draft. Raised by the same review.
 - **A run that is never closed keeps its local refs.** A locking step's commit stays under
-  `refs/orchestrator/<key>/locked/` (`RunState::lock_ref`) until the run ends `done` (`Workflow::clean_up_locks`) or
-  is closed (`close_run`, `engine/src/cli/close.rs`), and each round's snapshot under `refs/orchestrator/<key>/round/`
+  `refs/orchestrator/<run id>/locked/` (`RunState::lock_ref`) until the run ends `done` (`Workflow::clean_up_locks`) or
+  is closed (`close_run`, `engine/src/cli/close.rs`), and each round's snapshot under `refs/orchestrator/<run id>/round/`
   (`RunState::round_ref`) until it is closed, `done` keeping them for the Changes tab. Left: the refs of a run nobody
   closes, `done` ones' round snapshots included (`close --all` closes them all in one command), of one closed by a
   release whose `close` left them, and of one whose run directory was deleted by hand, which `close` cannot find;
@@ -308,6 +379,25 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   and unchecked", "In (b) that run still races GitHub's immediate merge. A conflict cleared by a change to the base
   rather than the head raises no pull-request event at all." Decided against (the user's ruling, 2026-11-11): a
   ruleset that requires the check on every branch, or one that restricts merges outside `main`.
+- **A partial clone that reaches origin by a relative path can be refused its scan.** Found by trials, 2026-12-24, and
+  in review 607, round 6: git takes a relative path in the settings of a fetch from the directory it runs in, and the
+  fetch before a secret scan (`FETCH_MISSING`, `engine/src/host/scan.rs`) runs in the scan's own repository, so that
+  no `.gitattributes` of the working tree reaches it. When the scan needs an object the clone lacks, git then fails
+  and nothing is pushed. Tried: a relative URL (`../origin.git`), `core.sshCommand` and `remote.<name>.uploadpack`. By
+  reading, any other program or file such a setting names, in the configuration or in a variable (`GIT_SSH_COMMAND`,
+  `GIT_SSH`, `GIT_ASKPASS`): a key (`ssh -i .git/deploy_key`), `core.askPass`, `credential.helper` and a file it is
+  given, `http.sslCert`, `http.sslKey`, `http.sslCAInfo`, `http.sslCAPath`, `http.cookieFile`, and a URL that
+  `url.<base>.insteadOf` makes relative. Absolute paths in them avoid it; `git clone` itself writes an absolute URL.
+  What would close it: the fetch run at the clone's top level, once git can be kept from the working tree's attributes
+  there; `GIT_ATTR_SOURCE` does it, but git 2.36.0, the oldest `doctor` takes, does not know it.
+- **A `--worktree` run cannot push to a relative push URL beside another fetch URL.** Found by trial, 2026-12-25; older
+  than the change that found it. With `remote.origin.pushurl` set to a relative path (`../origin.git`), git resolves it
+  in the run's worktree, where it is no repository, and the push fails: "'../origin.git' does not appear to be a git
+  repository". The engine gives the push the absolute path as a push URL of its own
+  (`worktree_push_setting`, `engine/src/host/origin_urls.rs`), but git adds that to the one configured and
+  tries both. A relative fetch URL without a push URL works, as does an absolute push URL. What would close it: the
+  configured push URL replaced for that push rather than added to; an empty `pushurl` that clears the list needs git
+  2.46, and git 2.36.0 is the oldest `doctor` takes.
 - **A commit's message is pushed without a secret scan.** Found in todo/202 (GitHub #1007), 2026-12-22, by reading:
   `gitleaks git` (`Host::scan_secrets`, `engine/src/host/scan.rs`) reads the commits' diffs, not their messages, and the
   run's commit takes its title from the spec or the task (`change_title`, `engine/src/workflow.rs`). A secret there is

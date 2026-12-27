@@ -6,6 +6,7 @@ use std::cell::RefCell;
 
 use super::pull_request::MERGE;
 use super::*;
+use crate::host::fake::commit_on;
 use crate::host::fake::SCANNED;
 use crate::host::tests::FAKE_TOKEN;
 use crate::prompts::QUALITY_STUCK_NOTE;
@@ -182,7 +183,7 @@ fn a_secret_on_the_branch_stops_publish_until_it_is_rewritten() {
     // Scanned before origin's base is merged in, so the rewrite never has to undo a merge.
     let calls = host.state().git_calls.clone();
     assert!(!calls.iter().any(|c| c[0] == "push"));
-    assert!(!calls.contains(&strings(MERGE)));
+    assert!(!calls.iter().any(|c| c.starts_with(&strings(MERGE))));
     let scanned: Vec<String> = host.state().scans.iter().map(|s| s.commit.clone()).collect();
     assert_eq!(scanned, [format!("refs/heads/{}", s.branch.as_deref().unwrap())]);
     // The report gitleaks wrote is the only place the secret is.
@@ -195,7 +196,7 @@ fn a_secret_on_the_branch_stops_publish_until_it_is_rewritten() {
     host.state().leaks.clear();
     let g = Fixture::on(Rc::clone(&host), s.clone(), vec![]);
     assert_eq!(g.workflow(RunSettings::default()).run(), verdict(APPROVE));
-    let push = strings(&["push", "--quiet", "--set-upstream", "origin", &refspec(s.branch.as_deref().unwrap())]);
+    let push = push_of(&commit_on(UPSTREAM_COMMIT), s.branch.as_deref().unwrap());
     assert!(host.state().git_calls.contains(&push));
     assert_eq!(host.state().prs.len(), 1);
 }

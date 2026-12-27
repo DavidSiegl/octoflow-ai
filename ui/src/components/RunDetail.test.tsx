@@ -263,7 +263,7 @@ describe("the run detail", () => {
       render(<Detail api={api} project={{ cwd: "/home/me/proj" }} entry={{ record: r, receivedAt: NOW, files: [] }} onClose={() => {}} />);
 
     const { unmount } = shown(nothing);
-    expect(screen.getByText(/^No pull request: nothing tracked changed/)).toBeInTheDocument();
+    expect(screen.getByText(/^No pull request: the run changed nothing git tracks/)).toBeInTheDocument();
     unmount();
 
     shown({ ...nothing, nothing_to_publish: false });

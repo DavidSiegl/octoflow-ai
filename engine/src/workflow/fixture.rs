@@ -203,6 +203,8 @@ impl Fixture {
             h.panes = 3;
             for role in alive {
                 h.statuses.insert(format!("{role}-a1b2c3"), "working".to_string());
+                let pane = f.state.agents.get(*role).map(|a| a.pane.clone()).unwrap_or_default();
+                h.agent_panes.insert(format!("{role}-a1b2c3"), pane);
             }
         }
         f

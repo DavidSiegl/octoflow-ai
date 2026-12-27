@@ -6,9 +6,7 @@ use indexmap::IndexMap;
 use super::args::{ResumeArgs, RunArgs, Settings};
 use super::resume_check::resume_gate;
 use super::Connected;
-use crate::constants::{
-    DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT, WORKTREES_DIR,
-};
+use crate::constants::{DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT};
 use crate::error::OrchestratorError;
 use crate::harness::harness;
 use crate::host::{Issue, IssueText};
@@ -44,6 +42,7 @@ pub fn new_state(
         None => new_run_id(world.with.clocks.wall(), &world.with.clocks.zone())?,
     };
     let mut state = RunState::new(&run_id, "", cwd);
+    state.refs_by_id = true;
     state.machine = args.target.machine.clone();
     world.with.agents.bind(&mut state);
     state.phase = first.id.clone();
@@ -64,7 +63,7 @@ pub fn new_state(
         args.starts.review_bots.clone()
     };
     // Its path from the start, so round 0 creates the worktree there.
-    state.worktree = args.starts.worktree.then(|| format!("{cwd}/{WORKTREES_DIR}/{}", state.key()));
+    state.worktree = args.starts.worktree.then(|| state.own_worktree(cwd));
     state.quality_gate = if args.starts.quality_gate { QualityGate::local() } else { QualityGate::Never };
     state.max_quality_rounds = s.max_quality_rounds.map_or(DEFAULT_MAX_QUALITY_ROUNDS, saturating_u32);
     state.max_watch_fixes = s.max_watch_fixes.map_or(DEFAULT_MAX_WATCH_FIXES, saturating_u32);

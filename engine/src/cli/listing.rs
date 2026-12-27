@@ -102,7 +102,7 @@ pub struct RunRecord {
     pub worktree: Option<String>,
     /// The run's pull request; None without one.
     pub pr: Option<PrRecord>,
-    /// Whether the run succeeded with nothing tracked changed since its base, and so opened no pull request
+    /// Whether the run succeeded without changing anything git tracks, and so opened no pull request
     /// (RunState::nothing_to_publish).
     pub nothing_to_publish: bool,
     /// How far a run is that ends with its branch pushed and no pull request, as saved (RunState::push_only); None for
@@ -410,8 +410,20 @@ fn one_line(text: Option<&str>) -> Option<String> {
 /// The outcome of a record whose run has health, and is not closed: "blocked", with the question it is blocked on and
 /// its pane when known; for one watching its pull request, "watching: " and where the watch is
 /// (RunRecord::watch_words, set only for a running run); else its health and why, with the command that resumes it
-/// when it has one.
+/// when it has one. A running run whose turn waits on something outside the run (TurnRecord::waiting_on) says that
+/// last.
 fn driven_outcome(record: &RunRecord, health: &Health) -> String {
+    let outcome = driven_words(record, health);
+    let running = matches!(health, Health::Running(_));
+    let turn = record.turns.iter().rev().find(|t| t.under_way()).filter(|_| running);
+    match turn.and_then(|t| t.waiting_on.as_ref()).and_then(|wait| one_line(Some(&wait.on))) {
+        Some(on) => format!("{outcome}; waiting on {on}"),
+        None => outcome,
+    }
+}
+
+/// driven_outcome, but for what the run's turn waits on outside the run.
+fn driven_words(record: &RunRecord, health: &Health) -> String {
     if let Some(words) = &record.watch_words {
         return format!("watching: {words}");
     }

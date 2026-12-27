@@ -578,6 +578,17 @@ pub fn worktree_run(w: &mut World) {
     w.run(&["run", "--worktree", "--", TASK]);
 }
 
+/// run --worktree in a project whose octoflow.toml, as origin's main has it, names a setup command: it runs in the
+/// worktree before the interview's agent starts, and what it makes, which git ignores, stays out of the pull request.
+/// The checkout, still without the file main has, holds another uncommitted, which does not count.
+pub fn worktree_set_up(w: &mut World) {
+    let setup = "[worktree]\nsetup = \"mkdir -p deps && echo installed | tee deps/calc.txt\"\n";
+    w.push_to_origin(&[("octoflow.toml", setup), (".gitignore", "deps/\n")], "Name the setup command");
+    w.write("project/octoflow.toml", "[worktree]\nsetup = \"echo not this one; exit 1\"\n");
+    approved_roles(w);
+    w.run(&["run", "--worktree", "--", TASK]);
+}
+
 /// run --machine: herdr is addressed by the machine, and every file and git command goes over ssh, which the fake runs
 /// here.
 pub fn machine_run(w: &mut World) {

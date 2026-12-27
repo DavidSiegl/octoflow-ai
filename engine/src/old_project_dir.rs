@@ -103,7 +103,7 @@ fn carry_worktrees(host: &dyn Host, cwd: &str, runs: &[SavedRun]) -> String {
         }
         Err(e) => said.push_str(&format!("; {e}: run `git worktree repair` on each worktree in {worktrees}")),
     }
-    // A run's worktree is WORKTREES_DIR/<its key> (cli::start), under whatever spelling of the project's path the run
+    // A run's worktree is RunState::own_worktree, under whatever spelling of the project's path the run
     // was started with; prune finds a kept one only by its saved path.
     for run in runs.iter().map(SavedRun::shown) {
         let old_tail = format!("/{OLD_PROJECT_DIR}/worktrees/{}", run.key());
@@ -111,7 +111,7 @@ fn carry_worktrees(host: &dyn Host, cwd: &str, runs: &[SavedRun]) -> String {
             continue;
         }
         let state = format!("{}/{STATE_FILE}", run_dir(cwd, &run.run_id));
-        let tree = format!("{worktrees}/{}", run.key());
+        let tree = run.own_worktree(cwd);
         if let Err(e) = resave_worktree(host, &state, &tree) {
             said.push_str(&format!("; {e}: set its worktree to {tree} by hand"));
         }

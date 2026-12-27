@@ -21,9 +21,10 @@ that started its first quality round, so updating octoflow updates the gate for 
   the flag.
 - Each harness able to start in the project directory without asking first. Claude Code asks once per folder
   whether to trust it: open `claude` there once, or answer in the pane when the run says the role "needs your answer
-  before it starts". Codex asks that too, and once whether to run the hook herdr's integration adds: open `codex` there
-  first and answer both, since a prompt sent while the hook question is open is lost. A `--worktree` run starts its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask
-  about again.
+  before it starts". Codex asks that too, and whether to run the hook herdr's integration adds, once and again when the
+  hook changes: open `codex` there first and answer both, since a prompt sent while the hook question is open is lost.
+  `doctor` asks Codex whether it trusts that hook, and warns when it does not or cannot say. A `--worktree` run starts
+  its agents in `.octoflow-ai/worktrees/<key>`, which a harness may ask about again.
 - For the CLI: herdr 0.9+ where the agents run, with the integration for each harness a run uses
   (`herdr integration install <kind>`, e.g. `claude`, but `antigravity-cli` for `agy`). herdr's panes must start a
   POSIX shell (sh, bash, zsh, dash, ksh) or fish; herdr takes it from `[terminal] default_shell` in its
@@ -36,17 +37,24 @@ that started its first quality round, so updating octoflow updates the gate for 
   [`gh`](https://cli.github.com) logged in. A run checks before its first turn that `gh` finds the repository at
   `origin`, and refuses to start otherwise; `doctor` warns of it. `--worktree` needs a branch checked out and an
   `origin` even with `--no-pr`. `--issue` needs `gh` logged in even with `--no-pr`.
-- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every push,
-  every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for secrets
-  with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding. A description or reply is scanned as
-  a file named `posted-text`, so an allowlist by `paths` for other files does not cover it: a fixture's key that the
-  push may hold is a finding where an agent quotes it. A finding in such a text has the fingerprint `:<rule>:<line>`,
-  which names no text: listed in `.gitleaksignore`, it lets that rule through on that line of every description and
-  reply. A change git treats as binary ("Binary files ... differ") is not scanned, so a secret in it, such as a `.p12`
-  keystore, is pushed unreported. git treats a file as binary when either side has a NUL in its first 8000 bytes or is
-  larger than `core.bigFileThreshold` (512 MiB unless set), or when your git configuration, `.git/info/attributes` or
-  `core.attributesFile` marks it binary, e.g. with `-diff` (the repository's own `.gitattributes` does not count). A
-  text file that replaces a binary one is not scanned either.
+- For any run that pushes: [gitleaks](https://github.com/gitleaks/gitleaks#installing) 8.24+ and git 2.36+. Every
+  push, every pull request's title and description, and every reply `--answer-reviews` posts, is first scanned for
+  secrets with the base's `.gitleaks.toml` and `.gitleaksignore`, and refused on a finding, or when gitleaks did not
+  read all of it. A push is scanned for the commits that are on no branch or tag of `origin`'s, which the run asks
+  `origin` for right before the scan; where it needs to know what is below a branch your clone does not have yet, it
+  fetches that branch's commits, and changes none of your refs. So a commit that only a since deleted or rewritten
+  branch of `origin`'s had is scanned again, and nothing is pushed while `origin` cannot be asked. The commits are
+  scanned as they were made: `git replace` and `.git/info/grafts` do not count. A git
+  hook of yours that runs `git gc` during a run can delete history that only `.git/info/grafts` keeps. With gitleaks
+  8.24, a scan of commits among which `.gitleaks.toml` allowlists one by its id stops the run with "it did not read
+  all of it", since 8.24 leaves that commit out of what it says it read; gitleaks 8.25 or newer counts it. A
+  description or reply is scanned as a file named `posted-text`, so an allowlist by `paths` for other files does not
+  cover it: a fixture's key that the push may hold is a finding where an agent quotes it. A finding in such a text has
+  the fingerprint `:<rule>:<line>`, which names no text: listed in `.gitleaksignore`, it lets that rule through on
+  that line of every description and reply. A change git treats as binary ("Binary files ... differ") is not scanned,
+  so a secret in it, such as a `.p12` keystore, is pushed unreported. git treats a file as binary when either side has
+  a NUL in its first 8000 bytes or is larger than 512 MiB; your git configuration and attribute files do not count,
+  nor does the repository's `.gitattributes`. A text file that replaces a binary one is not scanned either.
 - For `--quality-gate local`: a project on a Linux x86_64 machine, with git 2.34+, curl, tar, setsid, ps, sha256sum
   (or shasum), gitleaks, and the test commands and linters the project's `gate.toml` runs, all on `PATH`
   ([the local gate](quality-gate.md#the-local-gate)).
@@ -57,7 +65,7 @@ that started its first quality round, so updating octoflow updates the gate for 
 # Check what a run needs and print a fix for each missing piece; exits 1 if any is missing
 octoflow doctor --machine <machine> --cwd ~/GitHub/myproject
 
-# The same, then add the files --quality-gate local reads where they are missing; commit them yourself
+# The same, then add the files --quality-gate local reads where they are missing; commit and push them yourself
 octoflow doctor --cwd ~/GitHub/myproject --setup-gate
 
 # The same, and pin the project to one octoflow-gate release regardless of octoflow updates
@@ -131,7 +139,7 @@ only when given `--cwd`.
 | `--machine NAME` | Saved herdr machine to run the agents on. Requires `--cwd`. |
 | `--cwd PATH` | Project directory, on the machine if `--machine` is given. Default: current directory. In a git checkout, the project is the whole checkout: its top level, where its runs are kept and its agents start. |
 | `--max-rounds N` | Review rounds before giving up (default 3). |
-| `--timeout SECONDS` | How long one Builder or Reviewer turn may take (default 1800), not counting time its agent reports waiting on something outside the run; 0 or less for no limit. The interview has no limit. |
+| `--timeout SECONDS` | How long one Builder or Reviewer turn may take (default 1800), not counting time its agent reports waiting on something outside the run or [waits for its usage limit to reset](#usage-limits); 0 or less for no limit. The interview has no limit. |
 | `--agent KIND` | The [harness](#harnesses) every role runs in. Overrides a role's `agent` in the workflow file. |
 | `--role-agent ROLE=KIND` | The harness of one role, by its key, e.g. `review=codex`. Overrides `--agent`; repeatable. |
 | `--permission-mode MODE` | Permission mode for every role, by Claude Code's names; other harnesses get their [equivalent](#harnesses). For a run nobody watches, see [unattended runs](#unattended-runs). |
@@ -180,8 +188,9 @@ A role's harness is herdr's `--kind` for its agent. `--role-agent` wins over `--
 `agent` in the [workflow file](#your-own-workflows); the default is `claude`. `--model` and `--role-model` work the same
 way for models, so `--role-agent review=codex` has Claude Code write the change and Codex review it. Model names are
 passed through unchanged, so give each role a model its harness knows. opencode's interactive interface takes no
-`--model`, so its pane's shell exports the model in `OPENCODE_CONFIG_CONTENT` before starting it with `--standalone`;
-that is why herdr's panes need a shell that takes `export NAME='value'`, which `doctor` checks
+`--model`, so its pane's shell exports the model in `OPENCODE_CONFIG_CONTENT` before starting it with `--standalone`.
+That shell exports `GIT_NO_REPLACE_OBJECTS=1` for every agent, so that its git reads commits as the engine's does. So
+herdr's panes need a shell that takes `export NAME='value'`, which `doctor` checks
 ([Requirements](#requirements-in-detail)).
 
 | `--permission-mode` | claude | agy | codex | pi, opencode |
@@ -206,6 +215,17 @@ once answered. For a run nobody watches, give claude `--permission-mode auto`, w
 approve each action, or `bypassPermissions`, which approves everything and belongs on a sandbox or throwaway
 machine. The table above shows what the other harnesses get; pi and opencode get nothing, so configure them
 directly.
+
+### Usage limits
+
+When a claude agent reaches its subscription's usage limit, the run waits and then has the same session continue; so it
+does for a codex agent of a run the desktop app started. The run waits until the limit resets, where claude says when,
+and otherwise tries again after 5, 10 and 20 minutes and then every 30. You are notified once, and `list`, `show` and
+the app say what the run waits on, such as "claude's usage limit, resets 17:50". A limit that lasts more than 6 hours
+fails the run; resume it once the limit has reset, or with another agent for the role (`--role-agent`), after quitting
+the limited one if it still runs in its herdr pane. In a run the CLI started, only claude agents are waited for; if you
+get one going again yourself in its herdr pane, the wait ends. Agents of other harnesses are waited for in no run.
+[Design](design.md#usage-limits) has the details.
 
 ## Exit status
 
@@ -234,7 +254,8 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    interview. A fetch that cannot reach `origin`, or that `origin` refuses, is retried three times, 5, 20 and 60 s
    apart. A `--worktree` run checks out `origin`'s branch in its own worktree instead. A run that will open a pull
    request first deletes the branches of earlier runs whose pull request is done, as `prune` does, except the
-   branch checked out.
+   branch checked out. The run keeps to the URLs `origin` has when it starts: see
+   [When `origin`'s URLs change](#when-origins-urls-change).
 2. **Spec Collector.** A notification tells you it is waiting. Answer its questions in its pane; once you approve
    the spec, it writes `spec.md`. With `--spec`, there is no interview.
 3. **Builder.** The run fast-forwards the base branch again and creates `orchestrator/<spec title>-<id>` from it.
@@ -255,8 +276,10 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    ([Deleting run branches](design.md#deleting-run-branches)). An approved run whose changes are all in files
    git ignores opens no pull request: it checks out the base branch again and deletes its branch. A `--worktree` run
    keeps its worktree, detached, if it holds any file besides the engine's own (ignored files included), and
-   removes it otherwise. Its summary, `show`, `list --json`'s `nothing_to_publish` and the app's run view say there
-   was nothing to publish.
+   removes it otherwise; a worktree that is not the run's own ([Worktree runs](#worktree-runs)) stays as it is. The
+   branch stays too, and the log says why, if the run did not make it, a commit was made on it since, another worktree
+   has it checked out or a second run of the project has the same key. Its summary, `show`, `list --json`'s
+   `nothing_to_publish` and the app's run view say there was nothing to publish.
 7. **Summary.** When the run ends, it writes `summary.md`, which the pull request also gets: the outcome, the pull
    request, each role's harness and model, and a table of turns with their durations. A finished run also writes
    `metrics.json`, which `metrics` prints
@@ -277,27 +300,157 @@ keep its locked files, and `close --all` does so for every run that is not runni
 `metrics`. `list` marks a run `stale` after ten minutes without a heartbeat, unless its orchestrator is still running on
 this machine ([Stale runs](design.md#stale-runs)).
 
+### When `origin`'s URLs change
+
+A run that pushes, or works in a worktree, saves the URLs git fetches from and pushes to `origin` by, as `git remote -v`
+shows them in the project, before its first turn. It compares them before each later fetch and push, also after a
+`resume` and in the fix rounds of `--watch-pr`, and stops when they are others: a changed fetch or push URL, a second
+one, or an `insteadOf` or `pushInsteadOf` setting that applies to them. The error names the saved URLs and the present
+ones. To go on, set them back and `resume` the run; to use the new ones, start a new run. The user name and password git
+reads in a URL are neither saved nor shown, and changing only them stops nothing, but for the URLs whose digest is of
+all of them, below. A URL is not shown when what is left may hold a password: one with another `@`, or a `%40`, which
+counts as one, as `https://host/@owner/repo.git` has in its path, and one with something other than a number for its
+port. The run saves a SHA-256 digest of what is left, and stops when that changes. The digest is of all of the URL, so a
+changed password stops the run too, where it is not clear which part is the login, as in
+`https://user:pass/word@host/path` or in `https://user:password/path`, whose host is missing, and where a password
+changes what the rest means, as in `ssh://user:password@host:22/path`, whose port git takes for a part of the host's
+name. A login typed where git reads none cannot always be told from a host, and is then saved and shown:
+`user:password/path` reads as ssh's `host:path`, and a password of digits alone in `https://user:12345/path` as a port.
+Paths and `file://` URLs, in which git reads no login, are always shown. A run that an earlier release started takes the
+URLs `origin` has when you first resume it.
+
+When git fails where one of these URLs has a password or an HTTP user name, or may have one, the error shows and saves
+only the words the run knows, such as `could not read Password` or `unable to access`, says that it leaves out the rest,
+and names the command to run by hand to see it. So does an error of the lookup of `origin`'s repository on GitHub by
+`gh`; `gh`'s other errors are shown as they are. The rest is left out too:
+
+- where a `url.<base>.insteadOf` or `pushInsteadOf` setting has a login, whichever URL it is for, or, in a partial
+  clone, the URL of another remote it fetches from;
+- for a fetch in a project that has a submodule, whose own URLs the run does not look at, or has had one in any commit of
+  the clone, and for a push there when `push.recurseSubmodules` or `submodule.recurse` is set. The same
+  holds in a project that never had one where the run cannot tell: in a clone that lacks trees, as one made with
+  `--filter=tree:0` does, or whose history is too long to search in a minute;
+- for any git command where git's settings cannot be read, as when the machine a run works on cannot be reached.
+
+An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where git's settings can be read,
+neither does a command other than a fetch, an `ls-remote` or a push, unless the clone is a partial one,
+`transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting has no value.
+
 ### Worktree runs
 
 A `--worktree` run works in `.octoflow-ai/worktrees/<key>`, checked out from `origin`'s version of the project's
 branch, so your checkout need not be clean and stays yours to use. The worktree holds only what git tracks:
-untracked and ignored files, such as a `.venv`, are not in it, though Claude Code still reads the project's
-`CLAUDE.md` from the parent directory. The handoff files stay in the project's run directory. agy and claude
+untracked and ignored files, such as a `.venv`, are not in it unless the project has them copied or its setup command
+makes them ([Preparing a worktree](#preparing-a-worktree)), though Claude Code still reads the project's `CLAUDE.md` from the
+parent directory. The handoff files stay in the project's run directory. agy and claude
 get access to it through a flag, codex through one or its config of writable folders (`plan`, and a folder you have not told
 Codex to trust, are read-only, so there it asks before it writes one), opencode through a `permission.external_directory` rule in its
 `OPENCODE_CONFIG_CONTENT`; pi never asks before a write, so it needs nothing.
 
-The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`. A failed or `--no-pr`
-run keeps its worktree, whose path `show` prints. `close` removes a failed run's worktree, discarding its changes, but
-keeps a finished `--no-pr` run's, which holds the change. A `--worktree` run whose worktree is gone can be resumed only
-if its pull request is already open or its branch was pushed by `resume --no-pr`.
+The worktree is removed once the pull request is open, or the branch pushed by `resume --no-pr`; a fix round of
+`--watch-pr` removes the one it worked in when it ends. A failed or `--no-pr` run keeps its worktree, whose path `show`
+prints. `close` removes a failed run's worktree, discarding its changes, but keeps a finished `--no-pr` run's, which
+holds the change. The run and `close` remove only the run's own, `.octoflow-ai/worktrees/<key>` in the project, and say
+so when they keep one: another worktree that the run's saved state names, one reached because `.octoflow-ai` or
+`.octoflow-ai/worktrees` is a symbolic link, or one whose key a second run of the project has too. The run works, in its
+steps and in a fix round, only at its own place, which may be reached through such a link; if the saved state names
+another worktree, or the place is a link to one, the run fails before it starts a role or changes anything there, and
+says how to go on. `close` deletes a failed run's branch only if the run made it (its name ends with the run's key) and
+it has no commits of its own, and keeps the refs of a run whose key another run has until that one is closed too. A
+`--worktree` run whose worktree is gone can be resumed only if its pull request is already open or its branch was pushed
+by `resume --no-pr`.
 
 If the worktree could not be removed because it had changes, it stays, with the run's branch checked out. Once the pull
-request is merged, or has been closed for 14 days, `prune` removes it, if it is under `.octoflow-ai/worktrees/` and it
-has no uncommitted changes, still has the run's branch checked out, and is at or behind the pull request's head commit,
-and then deletes the branch. Ignored files, such as a hand-made `.env`, go with it, as with `close`. Otherwise `prune`
-keeps both and says why. It also cleans up a worktree whose directory you deleted by hand (`git worktree prune`), which
-would otherwise keep its branch.
+request is merged, or has been closed for 14 days, `prune` removes it, if it is the run's own, as `close` tells it, and
+it has no uncommitted changes, still has the run's branch checked out, and is at or behind the pull request's head
+commit, and then deletes the branch. Ignored files, such as a hand-made `.env`, go with it, as with `close`. Otherwise
+`prune` keeps both and says why, but it says nothing of a worktree that is not the run's own, only that the branch is
+checked out there, if it is. It also cleans up a worktree whose directory you deleted by hand (`git worktree prune`),
+which would otherwise keep its branch.
+
+### Preparing a worktree
+
+A project whose fresh checkout cannot build or run its tests, as before `npm ci`, names the command that makes it
+ready in `octoflow.toml`, tracked at the repository's top level:
+
+```toml
+[worktree]
+setup = "npm ci"
+```
+
+The engine runs it with `sh -c`, at the worktree's top level and on the machine the run works on, in each worktree it
+makes for a run, before any agent starts there: a `--worktree` run's before the interview, and the one `--watch-pr`
+makes for a fix when the run has none left, for a run in your checkout too. When the base branch moved on during the
+interview of a run that opens a pull request, the engine moves the worktree to its latest commit and runs that commit's
+command there, before the Builder starts; a `--worktree --no-pr` run stays at the commit it started from. A run in your
+checkout is otherwise not set up, nor is the quality gate's checkout, whose commands `gate.toml` names. The run's log
+says which command runs and how long it took. What it prints goes to `setup/job-<k>/job.log` in the run's directory,
+`<k>` counting the run's setups, a copy of files (below) as one of its own.
+
+- **Who decides what runs.** The command runs as you, with no sandbox and without asking you, as the test commands in
+  `gate.toml` do. It is read from a commit of the base branch on `origin`, so whoever can merge to that branch decides
+  it: the commit the worktree starts from, or for a fix, the newest one the pull request's branch holds. For a
+  worktree you made yourself, as an error of the run told you to, it is the newest one that worktree's HEAD holds. An
+  `octoflow.toml` uncommitted in your checkout, committed there but not merged, or edited by the run's own change does
+  not count.
+- **What the command runs in turn.** For a fix, the worktree holds the pull request's branch, not the base. Whatever the
+  command takes from the worktree, such as the install scripts `npm ci` runs or a Makefile's targets, is that branch's
+  code, which nobody has reviewed yet: written by the run's agents, or by anyone who can push to the branch. With
+  `--watch-pr`, one failing check is enough for it to run as you, unasked. A worktree you made yourself, as an error of
+  the run told you to, holds the run's branch and what you brought over, so there the `resume` runs the command on the
+  run's own change, which its agents wrote and nobody may have reviewed yet.
+- **It may run more than once in a worktree**: after a failure or a Ctrl-C, and when the base branch moved on. What the
+  try before left is still there, so the command must cope with it, as `npm ci` and `mkdir -p deps` do and `mkdir deps`
+  does not. After the interview it also meets the ignored files that the interview's agent, or you, left in the
+  worktree, and may execute them.
+- **When it fails.** The run fails before the next agent starts when the command exits with a status other than 0, when
+  it leaves a change git would commit, which would end up in the pull request (have git ignore what it makes), or when
+  it takes longer than 30 minutes. What it left running is stopped, or named by its process group in the error if that
+  fails; the error has the end of its output too. `resume` runs the command again: in a run's own worktree the same
+  commit's, so a corrected `octoflow.toml` takes a new run; for a fix the corrected one, once it is merged to the base
+  branch and the pull request's branch is updated from it. Remove changes git would commit from a fix's worktree first.
+- **When a later base ignores less.** If the base branch moved on to a commit without a setup command, and git no longer
+  ignores what the earlier one made, the run fails and names those files. Remove them, then `resume`.
+- **Stopping it.** Ctrl-C stops the command and its children, and `resume` runs it again. `close` and `prune` stop one
+  that a killed engine left running. A worktree whose setup has finished is not set up again by `resume`.
+- **Mistakes in `octoflow.toml`.** One that is not valid TOML, has a key other than these or a value of the
+  wrong type fails a run before it makes or moves a worktree by it. The error names the file and the key.
+
+#### Copying ignored files
+
+A project whose agents or setup command need files git ignores, such as `.env`, lists them in `.worktreeinclude`,
+tracked at the repository's top level, by patterns in [`.gitignore` syntax](https://git-scm.com/docs/gitignore):
+
+```gitignore
+.env*
+!.env.example
+config/secrets/
+```
+
+Wherever the engine would run the setup command, with one or without, it first copies each file of your checkout that
+these patterns match and git ignores there to the same path in the worktree, with its mode. For a project on another
+machine that is the checkout there. The run's log names the first ten and says how many there are, never what is in
+them; `setup/job-<k>/files` in the run's directory lists them all. Where the base has a `.worktreeinclude`, the
+worktree is open to you alone from before the copy on, whether or not a file is left to copy, so that a file which only
+its directory keeps from others in your checkout stays closed to them.
+
+- **The agents can read what is copied**, and so can everything they run and the setup command. List only what you would
+  give them. For a fix `--watch-pr` makes, that includes the pull request branch's unreviewed code, and in a worktree you
+  made yourself the run's, as above.
+- **Who decides.** The patterns are read from the same commit of the base branch as the setup command, so an edit in your
+  checkout, or by the run's own change, does not count. The files are your checkout's, as they are when they are copied.
+- **What is never copied**: a file git tracks or does not ignore, a symbolic link, a file of another repository inside
+  the checkout, and anything under `.git` or `.octoflow-ai`. Left out too is a file that git would commit in the
+  worktree, whose commit may track it or not ignore it, one that a symbolic link there would lead elsewhere, and one
+  where that commit has a submodule. The log names the first ten of these, and `setup/job-<k>/left-out` lists them all.
+- **They stay out of the pull request as long as git ignores them.** A change that stops ignoring one would commit it;
+  the [secret scan](#requirements-in-detail) before a push is then all that can stop it.
+- **When a file cannot be copied**, as one you may not read or whose name is not UTF-8, the run fails as when the setup
+  command does, and `resume` copies again. Each copy replaces what is at the file's path in the worktree,
+  but for a file you put in a worktree you made yourself, as an error of the run told you to. A pattern that
+  matches nothing is no error.
+- **They go with the worktree**, when the run or `close` or `prune` removes it. A run with nothing to publish keeps a
+  worktree that holds ignored files, these included.
 
 ## Draining specs
 
@@ -477,6 +630,7 @@ exactly the placeholders of the text it replaces.
 | `QUALITY_FOLLOWS_NOTE.md`, `QUALITY_FOLLOWS_NO_LIMIT_NOTE.md` | at the end of every prompt of the quality-gated step in a run with the gate, saying the gate follows: the first, with the turn's `--timeout`, for a turn with a time limit, the second for one without (a human-paced step, or any under `--timeout 0`) |
 | `QUALITY_PASSED_NOTE.md`, `QUALITY_UNRESOLVED_NOTE.md`, `QUALITY_STUCK_NOTE.md`, `QUALITY_OFF_NOTE.md` | at the end of the verdict step's prompt, on how the quality gate ended |
 | `LOCKED_NOTE.md`, `PROOFS_NOTE.md`, `CARRIED_PROOFS_NOTE.md` | on restored locked files, and on the Reviewer's failing proofs |
+| `LEFT_OUT_NOTE.md` | at the end of the Builder's prompt in a fix round of the watch, on commits made in its worktree, off the run's branch or on it before it was gone: from before the round, or told of and then left out or taken over |
 | `BLOCKED_NOTE.md`, `BLOCKED_PROMPT.md` | at the end of every prompt of a step that can block, and once its report asked the human |
 | `WAITING_NOTE.md` | after `BLOCKED_NOTE`, on how the agent reports a wait on something outside the run (`{waiting_path}`); a file replaces its text, but the paragraph is always sent |
 | `CONTINUE_PROMPT.md`, `RETRY_VERDICT_PROMPT.md` | to a session restarted mid-turn, and after a review without a verdict line |

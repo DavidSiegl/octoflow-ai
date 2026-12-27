@@ -83,8 +83,9 @@ and model of its agent (none for a quality analysis, whose role is `quality`), w
 waited for your answer to a permission it asked for, as its role's journal records the waits. How a wait is measured
 is `acp::waited_seconds`'s doc (engine/src/acp.rs), and when the field is absent, a herdr run's turn among them,
 `TurnRecord::waited_seconds`'s (engine/src/state.rs). Apart from those, `outside_wait_seconds` counts the seconds the
-agent reported waiting on something outside the run (its handoff file's `.waiting` file), and while such a wait
-stands, `waiting_on` holds what it waits on and since when, which the desktop app shows on the running turn;
+agent reported waiting on something outside the run (its handoff file's `.waiting` file) or waited for its [usage
+limit](#usage-limits) to reset, and while such a wait stands, `waiting_on` holds what it waits on and since when,
+which the desktop app shows on the running turn, and `list` and `show` after the run's health;
 `TurnRecord::outside_wait_seconds`'s doc says when a wait starts and ends. The two are measured apart, so a permission
 asked while the agent reported such a wait counts in both.
 
@@ -160,7 +161,7 @@ harness records, as of November 2026:
 
 | Harness | Token record the orchestrator reads | |
 | --- | --- | --- |
-| `claude` | `~/.claude/projects/<project>/<session>.jsonl`: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
+| `claude` | `~/.claude/projects/<project>/<session>.jsonl`, or the same under `CLAUDE_CONFIG_DIR`, looked in first where the orchestrator has it set: each answer's `message.usage`, on every line of the answer, counted once by `message.id` | read |
 | `pi` | `~/.pi/agent/sessions/<project>/<time>_<session>.jsonl`: `message.usage` of each assistant message | read |
 | `agy` | `~/.gemini/antigravity-cli/conversations/<session>.db`: SQLite rows of protobuf with no published schema | `unknown` |
 | `codex` | `~/.codex/sessions/`, `token_count` events in each rollout file; not installed where this was checked | `unknown` |
@@ -168,7 +169,8 @@ harness records, as of November 2026:
 
 A turn's session is the agent's when its prompt went out; a turn whose agent ended in another session, after a
 restart, has `"unknown"` tokens, since part of its work is in a log that is not its session's. The answer that an
-agent gives after writing its handoff file, if any, counts for no turn.
+agent gives after writing its handoff file, if any, counts for no turn. The line claude logs when it stops at a [usage
+limit](#usage-limits), or is refused for too many requests otherwise, is no answer of the model and is not counted.
 
 An ACP run (one the app starts over the [Agent Client Protocol](https://agentclientprotocol.com)) reads no session log:
 its tokens are the `usage` each `session/prompt` response carries (`inputTokens`, `outputTokens`, `cachedReadTokens`,
@@ -180,8 +182,9 @@ the wait short. A run interrupted by a Ctrl-C or the app's stop, or one that fai
 (publishing, say), cancels what its agents have pending at once and gives them `KILL_SETTLE_MS` (2 seconds) to answer
 before it is released and they are killed; a second Ctrl-C does not cut that short. A run another orchestrator took over
 records nothing more: its agents are killed with their prompts pending. A session no response gave a `usage` for has
-`"unknown"` tokens. ACP's `usage_update` notification is not read: it carries the context window and a cost, not the
-four kinds.
+`"unknown"` tokens, and so has a turn whose agent stopped at a [usage limit](#usage-limits) in it, since the error it
+answers then does not say what the prompt used. ACP's `usage_update` notification is not read: it carries the context
+window and a cost, not the four kinds.
 
 An ACP run also keeps, in its run directory, each role's journal `<role>.events.jsonl`: every session the role ran, each
 prompt, ACP's session updates verbatim, each permission asked (numbered by the journal) and its answer, each turn's end
@@ -429,8 +432,8 @@ run's `branch_cleanup` (`kept: …`, or `deleted` when both sides are gone). The
 without changing its modification time, so a stale run does not look live again.
 
 A branch checked out in the run's own `--worktree` would stay for good when the worktree outlived the run:
-`leave_work_dir` only logs a removal that git refused, and `close` handles failed runs only. So for a candidate run
-whose saved `worktree` is directly under `.octoflow-ai/worktrees/` and still a worktree of the project, `prune` first
+`leave_worktree` only logs a removal that git refused, and `close` handles failed runs only. So for a candidate run
+whose saved `worktree` is its own, `.octoflow-ai/worktrees/<key>`, and still a worktree of the project, `prune` first
 decides the worktree, by a rule like the branch's: it is removed, without `--force`, when `git status` lists nothing,
 the run's own branch (or a detached HEAD) is checked out in it, and its HEAD is the pull request's head commit or an
 ancestor of it. What it holds that git tracks can then be restored from the pull request; ignored files go with the
@@ -439,7 +442,7 @@ with build output, such as `target/` or `node_modules/`, for good.) A worktree w
 branch checked out, or commits that head lacks, or one git refuses to remove (locked, say), is kept, with its reason
 recorded in `branch_cleanup` beside the branch's own (a kept worktree keeps its branch checked out, unless it now holds
 another one). Worktrees no run names, or
-outside `.octoflow-ai/worktrees/`, are never touched, nor are a finished `--no-pr` run's (it holds the change) or a
+that are not the own one of the run naming them, are never touched, nor are a finished `--no-pr` run's (it holds the change) or a
 failed run's (`close`). Before reading which branches are checked out, `prune` runs `git worktree prune` (not in a
 `--dry-run`), which forgets every worktree of the repository whose directory is gone, not only the runs'. A worktree
 whose directory is gone holds no branch, so a `--dry-run` reads its branch as free either way.
@@ -450,27 +453,48 @@ from its pull request: with the pull request's "Restore branch" button, or with
 
 ## Closing a run
 
-A run that opens a pull request closes its workspace and removes its worktree itself. A failed or stale run, and
-a `--no-pr` one, leave them, and `close` cleans up after one of them; only a run that fails, not one interrupted,
-before it launched an agent closes its workspace itself, whose panes are still empty, unless the command that failed was
-typed in that workspace, whose closing would end it before it printed why. `close` refuses a run that is
-`running`, or saved as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every
-run it accepts loses its herdr workspace, and its local refs under `refs/orchestrator/<key>/`, which hold the commits
-of the files its locking steps locked and its rounds' snapshots: a run that ends `done` deletes the first itself and
-keeps the second for the Changes tab, but a closed run is never resumed, and without `close` nothing would delete them, so
-`git gc` would keep those commits for good. A ref can exist although
-`state.json`'s `locked` is empty, as a round's snapshot always is, or when the run's first lock failed after making
-it, so `close` looks for them whatever `locked` says. A run that locked nothing in a directory that is not a git repository with a commit, such
-as a `--no-pr` run's, has none, and `close` runs no git command for them. A run that locked files where git now
-refuses the repository, such as a checkout of dubious ownership, is not closed: `close` fails, naming the refs, and
-closes it once git reads the repository again. What happens to the files depends on whose they are:
+A run that opens a pull request closes its workspace and removes its worktree itself. A failed or stale run, and a
+`--no-pr` one, leave them, and `close` cleans up after one of them; only a run that fails, not one interrupted, before
+it launched an agent closes its workspace itself, whose panes are still empty, unless the command that failed was typed
+in that workspace, whose closing would end it before it printed why. A fix round, which closes the run's workspace as it
+starts and the one it opened as it ends ([Watching the pull request](#watching-the-pull-request)), leaves such a
+workspace open too, and the log says so (`Agents::vacate`). It closes only the panes of the run's agents there, but for
+the one the command runs in, and works in a workspace of its own. herdr finds an agent by its name in the whole server,
+so one that still ran would be given the round's turn: where one does, as an agent that itself typed the resume, the run
+stops before the round's first turn and says to have it exit. A workspace of the same id in another herdr server is not
+taken for the run's. The one left open is the human's from then on: neither the run's end nor `close` closes it.
 
-- **A failed or stale `--worktree` run**: the worktree is the run's own, so it is removed with
-  `git worktree remove --force` after `close` lists the files `git status --porcelain --untracked-files=all` shows,
-  which go with it. The branch is deleted only when it has no commit beyond the run's `base`. The Builder never
-  commits, so such a branch holds nothing; one with commits is kept, and the reason recorded. The branch is looked at
-  even when the worktree is already gone, so a `close` that failed after removing the worktree finishes the job the
-  next time.
+`close` refuses a run that is
+`running`, or saved as `done` while its orchestrator is still ending it, since an orchestrator still drives it. Every
+run it accepts loses its herdr workspace, and its local refs under `refs/orchestrator/<run id>/`, which hold the commits
+of the files its locking steps locked and its rounds' snapshots: a run that ends `done` deletes the first itself and
+keeps the second for the Changes tab, but a closed run is never resumed, and without `close` nothing would delete them,
+so `git gc` would keep those commits for good. A ref can exist although `state.json`'s `locked` is empty, as a round's
+snapshot always is, or when the run's first lock failed after making it, so `close` looks for them whatever `locked`
+says. A run that an earlier release started has its refs named by its key, the random end of its id, instead
+(`refs_by_id` in `state.json` tells). Two such runs of one key keep them under the same names, which do not tell whose
+each is, so they stay at the end of one in `done` and at its close, which both say so, until the last of these runs is
+closed; a `close --all --dry-run` counts the runs before each as closed, as they will be. A run that locked nothing in a
+directory that is not a git repository with a commit, such as a `--no-pr` run's, has none, and `close` runs no git
+command for them. A run that locked files where git now refuses the repository, such as a checkout of dubious ownership,
+is not closed: `close` fails, naming the refs, and closes it once git reads the repository again. What happens to the
+files depends on whose they are:
+
+- **A failed or stale `--worktree` run**: its own worktree is removed with `git worktree remove --force` after `close`
+  lists the files `git status --porcelain --untracked-files=all` shows, which go with it. The run's own is the one at
+  `.octoflow-ai/worktrees/<key>` in the project, whichever way `state.json` spells the project's path, such as through
+  a symbolic link (`run_worktree.rs`, the rule `prune`, a run's end and a fix round's end go by too). A link below the
+  project does not count: with `.octoflow-ai` or `.octoflow-ai/worktrees` linked elsewhere, no worktree there is taken
+  for a run's own. Nor is one whose key another run of the project has too. Any other worktree `state.json` names,
+  another run's or one made by hand, is kept, and `close` says so and closes the run all the same. The branch is
+  deleted only when it is one the run made, `orchestrator/<slug>-<key>`, no other run of the project has the key, it has
+  no commit beyond the run's `start_commit`, where its own work starts, and no worktree that
+  stays has it checked out or is rebasing or bisecting it, where git would refuse. Git also refuses for a worktree
+  whose directory is gone but which it still has registered; `close` then keeps the branch rather than have git forget
+  the worktree, which may only have been moved. The Builder never commits, so such a branch holds nothing; one that is
+  kept is recorded with the reason. A run that ends with nothing to publish deletes its branch by the same rule
+  (`run_branch.rs`). The branch is looked at even when the worktree is already gone, so a `close` that
+  failed after removing the worktree finishes the job the next time.
 - **A failed or stale in-place run**: the checkout and its branch are the human's, so they stay as they are.
 - **A finished run**: a `--no-pr` run's worktree holds the change, so it stays, and `close` prints its path.
 
@@ -594,7 +618,7 @@ worktree, or for a run in the project's checkout `.octoflow-ai/worktrees/<key>`,
 then on. The human's checkout is never touched, so a run in phase `watch` still does not stop another run from
 starting there; the alternative, counting a watching run as live in its checkout while it may still fix, would hold
 the checkout for as long as a review takes. The run's agents are closed and opened again in the tree, and closed at
-the end of the round.
+the end of the round, but not a herdr workspace the resume was typed in ([Closing a run](#closing-a-run)).
 
 For failed checks, the last editing step's role gets `CI_FIX_PROMPT` and `watch-fix-<k>-checks.md`, which lists each
 failed check with its URL, its CI's description and, for a GitHub Actions job, the end of `gh run view --log-failed`;
@@ -607,24 +631,76 @@ publish may have merged in. With the gate, the round's result is judged as furth
 round and answered with `QUALITY_FIX_PROMPT`, up to `--max-quality-rounds`, as in the steps. Then what changed is
 committed on top, scanned for secrets from the head the round started from, and pushed, never forced. Before the commit,
 the round checks what its turns left, as a role may break its prompt's rules: a tree no longer on the run's branch, or
-files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. A
-marker line is one that none of the commits the round could take it from has at that place: the round's head, the
-base's commit, a merge in progress's other side, and what each merge the round committed brought in, its parents but
-the first, which is the round's own. A secret found stops it there too, the error saying to amend the round's one
-commit, as a reset, publish's advice, would undo a conflict round's merge. The fix turns are the run's turns, in its
-summary and metrics.
+files staged for the push holding conflict markers stops the run in phase `watch` for the human to put right. For a tree
+off the branch the error also says how to take over commits made there that the branch lacks, by a fast-forward or a
+cherry-pick, and for a branch that is gone, as when the role deleted or renamed it, how to make it again; the commits
+the round made on that branch before are then among those to take over. A role may also switch back itself, so before
+the push the round looks for such commits too, and stops with the same advice. The worktree's own HEAD log tells which
+were made there, and a round starts that log where git is set to keep none. Once the worktree is at the pull request's
+head, before the first turn, the run saves which commits were made there that the run's branch lacks (`made_before`),
+and writes to the log that HEAD is on that branch. Every other one counts as the round's, and so do the ones made there
+that the run's branch had when a checkout or a rebase left it in the round, before it went. A branch renamed while
+checked out goes on under its new name, so commits from before the round that it had then do not count; nor do any made
+in another worktree. One too many costs a turn, and one too few leaves a report of work that was not pushed. The clone's
+other branches do not tell, as other runs and the human commit on them meanwhile. A resume first settles what became of
+the commits, also where the worktree was removed. Where the files of one branch, as it was left, have the work of each
+commit made in the worktree that another has beside it, also before the round, or of what that commit was amended to,
+where that one has each file the commit changed as the commit left it, or in a state it was in nowhere beneath it, back
+to the pull request's head, and the run's branch, where the human is told, neither has that one's change nor ever had
+that one itself, taken back or not, the error names the first branch alone, and the run saves those works. Once all that
+was named is taken over, the resume tells of the other branch if the files of the run's branch lack one of them, by
+whichever commits it came; where git cannot tell, as at a conflict, it goes by the other branch's commits. What a named
+commit was amended to counts for it by the same rule, and only where git tells that the files of the run's branch have
+its work by then, and the branch has the commits beneath it. Taken over, the round's report stands and no second turn is
+taken, but the gate judges the change again before the push. A cherry-pick whose conflict was resolved is another change
+than the commit's, so one made since the stop counts by its author, date and subject, which git keeps. An amend may keep
+them too: where, as the run stops, there is another commit with the same three, made in the worktree or one that git has
+by any ref or the log of any worktree, that makes another change or that git does not compare with it (a merge, or one
+beneath the other), or git cannot list what it has, they tell nothing, and only the commit's own change counts, or what
+it was amended to. At a second stop before the round goes on, what the run's branch has or had is no such other commit,
+since the human's own picks are there. Left out, the round's reports speak of work that is not there, so they are moved
+to `watch-fix-<k>*.left-out.md` and the turn is taken again, its prompt naming the commits (`LEFT_OUT_NOTE`), and the
+gate judges it anew; a conflict round's turn is then taken on the merge committed already. The commits decide what is
+left out, so where the run's branch had a place's own commits and took them back, the error names the place, but a
+further resume with nothing done keeps the reports; not where it had only what they were amended to. A commit left out
+is asked for again only once the round commits on top of it, or had it on the run's branch when that went. The steps'
+error for a run off its branch gives the same advice. A marker line is one that none of the commits the round could take
+it from has at that place: the round's head, the base's commit, a merge in progress's other side, and what each merge
+the round committed brought in, its parents but the first, which is the round's own. A secret found stops it there too,
+the error saying to amend the round's one commit, as a reset, publish's advice, would undo a conflict round's merge. The
+fix turns are the run's turns, in its summary and metrics.
 
 `state.json` records each round as it starts (`watch_fixes`: the head it answers, its cause, and once it ends how: the
 commit it pushed, changed nothing, or dropped), so a resume finishes a round under way while the pull request is still
 open at that head, each part taken again only if not done yet: its files not written, its merge not made or not
 committed. A pull request merged, closed or pushed to since drops the round: its worktree is removed, never forced, and
-the run's branch moved back to the head the round answered, so a commit it never pushed cannot leave the branch diverged
-from `origin`'s. A worktree holding changes stays, since it may hold a resolution the human was sent to finish; a later
-round resets a clean tree left at another commit to the head it answers, and stops for the human at one with changes. A
-head a round already answered is not answered twice: the watch waits for the checks of the pushed head, and a round that
-changed nothing fails the run at the next look that still finds the failure. A dropped round answered nothing, so a head
-that fails again gets a round of its own. Every round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails
-the run at the first failure, as a watch did before it had fix rounds.
+the run's branch, if it is one the run made, moved back to the head the round answered, so a commit it never pushed
+cannot leave the branch diverged from `origin`'s; the log names the commit it was at. A worktree holding changes stays,
+since it may hold a resolution the human was sent to finish, and the branch then stays too, which the log says if it is
+not at that head; a later round resets a clean tree left at another commit to the head it answers, and stops for the
+human at one with changes.
+
+**Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
+worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or
+`.octoflow-ai/worktrees` is a symbolic link, though at the end such a one below the project is kept ([Closing a
+run](#closing-a-run)). If `state.json` names another worktree, or a link at the place itself leads to one, the run
+leaves it untouched, starts no role and fails (`refused_worktree` in `run_worktree.rs`), saying what to set `worktree`
+to or to remove the link, and to have git take note of where that worktree is (`git worktree repair`), since one moved
+by `mv` is still registered at the old place. The run's agents are closed too, unless the resume was typed in their
+herdr workspace, which the error then asks to close. Where the run's branch has commits that the pull request's head, or
+for a step the commit its work starts from, lacks, as made in that worktree, the error also says to keep them on another
+branch and move the run's branch back there, unless they are the run's own, since the run would push them. A fix round
+makes its worktree when there is none; a step from round 1 on expects the run's change in it, so where nothing is at the
+run's own place the error gives the `git worktree add` that makes it and says to bring the change over. The resume then
+sets that worktree up as one the run made (`tree_by_hand`), before a role starts, and leaves what was brought over as it
+is. A run past its steps whose change is published, or that has none, does no more work there, and ends as [Closing a
+run](#closing-a-run) tells its worktree.
+
+A head a round already answered is not answered twice: the
+watch waits for the checks of the pushed head, and a round that changed nothing fails the run at the next look that
+still finds the failure. A dropped round answered nothing, so a head that fails again gets a round of its own. Every
+round counts toward `--max-watch-fixes`, and `--max-watch-fixes 0` fails the run at the first failure, as a watch did
+before it had fix rounds.
 
 **Review rounds.** A run that answers reviews (`--answer-reviews`, saved as `answer_reviews`) reads, at each look at an
 open pull request, its unresolved review threads with a second `Host` operation, `review_threads`: one GraphQL query of
@@ -837,6 +913,8 @@ orchestrator polls for the file, and sends a herdr notification when a role:
   decision from you;
 - reports that it **waits** on something outside the run, once at the start of each wait: "Builder is waiting on
   <what>";
+- stops at its harness's **usage limit**, once at the start of each wait for it: "Builder is waiting on claude's
+  usage limit, resets 17:50" ([Usage limits](#usage-limits));
 - answers one or more **review threads with a question** in a review round of the watch (`--answer-reviews`), once
   the round ends: `Builder asks in 2 review threads of <pull request URL>`
   ([Watching the pull request](#watching-the-pull-request)).
@@ -878,9 +956,48 @@ that instead: it writes what it waits on to its file's waiting file, `<stem>.wai
 deletes the file when it goes back to work. While the file is there, the turn's `--timeout` stands still, so it counts
 only the time the agent works, and no idle notice is sent; you are told "Builder is waiting on <what>" once as each
 wait starts. A resume that finds the file still there waits as well. The orchestrator deletes a waiting file left
-behind once the turn's file is written. An agent that exits while it waits still fails the run. The wait is in the
-run's log only: `summary.md`'s turn table, `list`, `show` and the desktop app count a turn's time as before, waits
-included.
+behind once the turn's file is written. An agent that exits while it waits still fails the run. While the wait stands,
+`list`, `show` and the desktop app say what it is on; a turn's time counts its waits, which `summary.md`'s turn table
+also gives apart.
+
+### Usage limits
+
+An agent that stops because its subscription's usage limit is reached does not end its turn: the run waits, and then
+prompts the same session to continue (`CONTINUE_PROMPT`). That holds for claude in every run, and for codex in a run
+over ACP, which the desktop app starts. Every agent turn waits so, the interview, a blocked turn and a fix round of the
+watch included. A codex agent in herdr, which the CLI's runs use, and an agy, opencode or pi agent in any run, do not:
+there, a limit ends or stalls the turn as any other stop does.
+
+- **How a limit is told over ACP.** By fields of the error the agent answers its prompt with, never by its message:
+  claude's adapter names a `rate_limit`, codex's `usageLimitExceeded`. claude's is any refusal for too many requests,
+  so its session log decides: a line there that names another limit than the subscription's ends the turn, as any
+  other error does. The log is looked for where [Token usage](#token-usage) says; when it is not there, cannot be read
+  or has no line of the limit within 5 seconds, the refusal is taken for the usage limit, with no reset known.
+- **How a limit is told in herdr.** herdr shows a limited agent as idle, like any other that stopped. So while a claude
+  agent is idle without its handoff file, the run looks at the end of its session log, on the machine the agents run on:
+  a log that ends with the subscription's limit, with no prompt or answer of the session's own agent after it
+  (`Harness::standing_limit`), starts the wait. A log that is not there or cannot be read starts none, and the turn goes
+  on as for any idle agent. A working agent's log is not read.
+- **How long it waits.** Until the reset that claude's session log names. codex names none, and claude's log may hold
+  none or one already past: the run then tries again after 5, 10 and 20 minutes, and every 30 minutes from then on.
+- **The cap** is 6 hours a wait. A limit that resets later fails the run at once, and one still standing after 6 hours
+  of tries fails it then. The error names the harness and the reset, if known. A resume continues the run in the same
+  session, and one with `--role-agent ROLE=HARNESS` in another agent. In herdr the limited agent still runs in its pane
+  after the failure, and an agent still running keeps its harness: quit it there before such a resume.
+- **One wait or two.** An agent limited again before it got to work, that is, before a tool call, a thought or an
+  answered prompt, goes on with the same wait, of which you are told once. One that worked in between starts a new wait.
+  The wait, its tries included, lasts until the agent gets to work. An agent that neither works nor stops for 2 minutes
+  after a try (`LIMIT_TRY_SECONDS`) is no longer waited for, so that one that hangs still times out. In herdr, the wait
+  goes on for those 2 minutes while the agent works on a try, as its log would have to be read to tell that it does. An
+  agent you get going yourself in its herdr pane ends the wait, and is not prompted at the reset; if all you did there
+  reached no model, such as closing a dialog, the wait goes on as it stood. The log says when the
+  wait ends.
+- **Meanwhile** the turn's `--timeout` stands still, no idle notice is sent, and the agent takes no message, which the
+  limit would refuse. `list`, `show` and the app say "waiting on claude's usage limit, resets 17:50", or "codex's usage
+  limit, trying again at 17:50", in the local time of the machine the orchestrator runs on.
+
+A run stopped in the wait has nothing more to save: its resume prompts the session, in herdr also where its agent still
+runs at the limit, and waits again if the limit still holds.
 
 ## Running the agents on another machine
 
@@ -987,13 +1104,16 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   changed takes the lost-session path.
 - **A missing pane or workspace is recreated.** The handoff files are the whole contract between roles, so a
   new pane or workspace loses nothing a role needs. Failing would leave you at the dead end resume removes.
-- **`base` is read from `state.json`.** It is computed once, before the first build. Recomputing it would diff
-  against today's HEAD, and if you had committed the Builder's work the Reviewer would see an empty diff.
-  It and `merged_base` must be full commit ids: a `state.json` with other text in either does not read, as the
-  engine gives both to git as revisions, where text such as `--output=<path>` would be an option. The `head` of a
-  fix round is held to one too, `base_branch` and `branch` to a name git takes for a branch, and `worktree` to an
-  absolute path. The branch names GitHub gives for a conflicting pull request must be such names too, before either
-  is fetched.
+- **`base` is read from `state.json`.** It is computed once, before the first build, from `start_commit`, the HEAD of
+  that time, or for a gated `--no-pr` run from `head_before_turns`, the HEAD it was first started at; again when a
+  resume turns the quality gate on; and a watch's fix rounds move it to the newest commit of `origin`'s base branch that
+  the pull request's branch then holds. Recomputing it from today's HEAD, if you had committed the Builder's work, would
+  show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`, `merged_base` and `setup_owed` must be full
+  commit ids: a `state.json` with other text in one does not read, as the engine gives them to git as revisions, where
+  text such as `--output=<path>` would be an option. The `head` of a fix round and the commits off the run's branch it
+  saves (`left_out`, `made_before`, `known_off_branch`, `went_without`) are held to one too, `base_branch` and `branch`
+  to a name git takes for a branch, and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a
+  conflicting pull request must be such names too, before either is fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

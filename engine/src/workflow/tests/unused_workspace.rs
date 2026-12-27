@@ -67,6 +67,37 @@ fn a_resume_typed_in_the_run_s_own_workspace_does_not_close_the_terminal_it_runs
 }
 
 #[test]
+fn a_failing_resume_that_cannot_tell_the_run_s_server_from_its_own_leaves_a_workspace_of_its_id_open() {
+    let mut f = failing_resume();
+    f.state.herdr_server = Some(serde_json::from_str(r#"{"HERDR_SESSION": "work"}"#).unwrap());
+    f.herdr.state().own_workspace = Some("w1".into());
+    f.herdr.state().reaches_error = Some(crate::herdr::HerdrError::new("internal", "no answer"));
+    failure(f.workflow(solo_settings()).run());
+    assert_eq!(f.herdr.state().calls, []);
+}
+
+#[test]
+fn a_resume_refused_its_worktree_closes_the_workspace_unless_it_was_typed_there() {
+    for typed_there in [true, false] {
+        let mut state = saved_run("review", 1, FULL);
+        (state.workspace_id, state.worktree) = ("w1".into(), Some("/elsewhere/mine".into()));
+        let host = Rc::new(FakeHost::default());
+        host.state().worktrees.insert("/elsewhere/mine".into(), "mine".into());
+        let f = Fixture::resume(host, state, vec![], &[], &[]);
+        f.herdr.state().workspaces.insert("w1".into());
+        f.herdr.state().own_workspace = typed_there.then(|| "w1".into());
+
+        let error = failure(f.workflow(f.as_saved()).run());
+
+        assert!(error.contains("does not work in worktree /elsewhere/mine, which is not its own"), "{error}");
+        assert_eq!(f.herdr.state().workspaces.contains("w1"), typed_there);
+        let told = error.contains(" and resume the run, from outside herdr workspace w1: close that first");
+        assert_eq!(told, typed_there, "{error}");
+        assert_eq!(text(&f.saved(), "error"), Some(error));
+    }
+}
+
+#[test]
 fn the_workspace_is_closed_while_the_run_is_still_this_orchestrator_s() {
     // Released first, the run could be resumed, and its workspace closed under that resume.
     let f = solo_run();

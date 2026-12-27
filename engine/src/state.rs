@@ -6,12 +6,13 @@ use indexmap::IndexMap;
 
 use crate::constants::{
     DEFAULT_HARNESS, DEFAULT_MAX_QUALITY_ROUNDS, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_WATCH_FIXES, DEFAULT_TURN_TIMEOUT,
-    LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED,
+    LOCAL_REFS_PREFIX, RUNS_DIR, SUCCEEDED, WORKTREES_DIR,
 };
 use crate::error::OrchestratorError;
 use crate::git_names::{is_branch_name, is_commit_id};
 use crate::herdr::HerdrServer;
 use crate::json::Object;
+use crate::origin_urls::OriginUrls;
 use crate::pipeline::{Pipeline, DONE, QUALITY};
 use crate::prompts::{saved_prompts, Prompts};
 use crate::timestamp::{epoch_seconds, iso_utc};
@@ -27,11 +28,23 @@ pub fn run_dir(cwd: &str, run_id: &str) -> String {
 
 /// How summary.md and `show` word the pull request of a run that had nothing to publish (RunState::nothing_to_publish);
 /// the desktop app's run view (ui/src/components/RunDetail.tsx) says the same in a sentence of its own.
-pub const NOTHING_TO_PUBLISH: &str = "none: nothing tracked changed since the base, so there was nothing to publish";
+pub const NOTHING_TO_PUBLISH: &str = "none: the run changed nothing git tracks, so there was nothing to publish";
 
 /// How summary.md and `show` word the pull request of a run that ended with its branch pushed alone
 /// (PushOnly::Pushed).
 pub const BRANCH_PUSHED_ONLY: &str = "none: the branch was pushed without one, as resume --no-pr asked";
+
+/// What RunState::change_description makes of the commits between a run's base and where its own work starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EarlierCommits {
+    /// There are none, or nothing is known of them: they are in the change like any other.
+    Unmarked,
+    /// They were in the checkout when the run was first started: the text names them, and says not to ask for them to
+    /// be taken out because the spec does not name them.
+    Vouched,
+    /// The run changed nothing git tracks, so nothing is published: the change starts after them.
+    LeftOut,
+}
 
 /// How far a run is that ends with its branch pushed and no pull request (RunState::push_only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,9 +60,10 @@ pub enum PushOnly {
 ///
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
-/// lacks, nothing_to_publish, watch_pr and answer_reviews, saved only when true, merged_base, push_only, issue and
-/// watch, saved only when set, and review_bots, open_questions, max_watch_fixes and watch_fixes, saved only when not at
-/// their defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
+/// lacks, nothing_to_publish, base_owed, watch_pr, answer_reviews, tree_by_hand and refs_by_id, saved only when true,
+/// start_commit, head_before_turns, origin_urls, merged_base, push_only, issue, watch and setup_owed, saved only when
+/// set, and review_bots, open_questions, max_watch_fixes, watch_fixes and brought_over, saved only when not at their
+/// defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
 /// QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later
 /// release wrote is written back as it was read, and one that does not read as its type makes the whole state
 /// unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads,
@@ -58,7 +72,10 @@ pub enum PushOnly {
 pub struct RunState {
     pub run_id: String,
     pub task: String,
-    /// The project's checkout, which holds the run directory (dir) and .octoflow-ai/.gitignore.
+    /// The project's checkout, which holds the run directory (dir) and .octoflow-ai/.gitignore, by its absolute path: a
+    /// state.json with any other text here does not read (absolute_path). Empty only in a state SavedRun::shown gives
+    /// of an unreadable run, when the checkout is not known.
+    #[serde(deserialize_with = "absolute_path")]
     pub cwd: String,
     /// The backend the run's agents run in; saved only for an ACP run, which it makes one of ACP_STATE_FORMAT.
     #[serde(default, skip_serializing_if = "Backend::is_herdr")]
@@ -77,11 +94,41 @@ pub struct RunState {
     pub workspace_id: String,
     /// The first role's pane, which the second role's pane is split from.
     pub root_pane: String,
-    /// The commit the change is judged against, fixed before the first editing step; None before it, and in a project
-    /// that is not a git repository. A full commit id, never empty: a state.json with any other text here does not
-    /// read (optional_commit_id), so it can go to git as a revision as it is.
+    /// The commit the change is judged against: what the quality gate reads its settings from, and what the diff the
+    /// reviewers read and the secret scans start at. Fixed before the first editing step (Workflow::goto); None before
+    /// it, and in a project that is not a git repository. A resume that turns the quality gate on has it taken anew
+    /// (base_owed), and a watch's fix rounds move it. start_commit may be later (Workflow::base_of_work_from).
+    /// A full commit id, never empty: a state.json with any other text here does not read (optional_commit_id), so it
+    /// can go to git as a revision as it is.
     #[serde(default, deserialize_with = "optional_commit_id")]
     pub base: Option<String>,
+    /// True from a resume that turns the quality gate on for a run past round 0 (turn_quality_gate_on) until its
+    /// Workflow has taken the base such a run has with the gate (Workflow::take_owed_base), which it does before any
+    /// turn; base is the one it had without the gate till then. Saved only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_owed: bool,
+    /// The commit the run's own work starts from: the one its branch was made at, or without a branch, HEAD when the
+    /// first editing step began. It moves only when a resume takes a base it does not hold, to that
+    /// (Workflow::take_owed_base), and is later than base in a gated run when the checkout held commits origin's base
+    /// branch lacked, or for a run that is not to push, commits made since it was started. None before that, in a
+    /// project that is not a git repository, and in a run saved before this field; read it through work_start. A full
+    /// commit id, held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
+    pub start_commit: Option<String>,
+    /// The commit HEAD was at, in the work dir, when the run was first started, or that its worktree was made at, when
+    /// a resume in round 0 made that anew: the commits it holds are not the run's (RunView::earlier_commits), and one
+    /// made since is not told from the run's, whoever made it. The base of a gated run that is not to push
+    /// (Workflow::base_where_started). A start that a check refuses before this is taken (check_before_interview) does
+    /// not count. None in a project that is not a git repository, and in a run whose first turn an engine without this
+    /// field started. A full commit id, held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
+    pub head_before_turns: Option<String>,
+    /// Origin's URLs in the project's checkout, by which the run reaches origin and no others (Workflow::hold_origin):
+    /// those of its last start before it launched any agent. None for a run with neither pull_request nor a worktree,
+    /// which reaches none, and until a resume takes those of its own time in a run saved before this field.
+    /// Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_urls: Option<OriginUrls>,
     /// The branch of origin's that the run starts from and its pull request targets, recorded before the first turn;
     /// None before that, and for a run that opens no pull request and has no worktree. A name git takes for a branch,
     /// never empty: a state.json with any other text here does not read (optional_branch_name), so it can go to git
@@ -95,14 +142,16 @@ pub struct RunState {
     /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
-    /// The run's own branch, from round 0 on; None again once publish deleted it for a run with nothing to publish. A
-    /// name git takes for a branch, held to one as base_branch is.
+    /// The run's own branch, saved just before the run makes it, so that a branch of its name which is not saved here
+    /// is not the run's (Workflow::switch_to_branch); None before that, and again once publish deleted it for a run
+    /// with nothing to publish, which it does unless crate::run_branch::branch_fate keeps it. A name
+    /// git takes for a branch, held to one as base_branch is.
     #[serde(default, deserialize_with = "optional_branch_name")]
     pub branch: Option<String>,
     pub pr_url: Option<String>,
     /// True once publish found that the run changed nothing git tracks, its working tree and HEAD as they were at
-    /// base, and so opened no pull request though the run succeeded (Workflow::publish); summary.md and `show` word
-    /// it as NOTHING_TO_PUBLISH. Saved only when true.
+    /// work_start, and so opened no pull request though the run succeeded (Workflow::publish); summary.md and `show`
+    /// word it as NOTHING_TO_PUBLISH. Saved only when true.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_to_publish: bool,
     /// Set once resume --no-pr had the run end with its branch pushed and no pull request, and kept by later resumes;
@@ -237,6 +286,25 @@ pub struct RunState {
     /// to git as an argument as it is.
     #[serde(default, deserialize_with = "optional_absolute_path")]
     pub worktree: Option<String>,
+    /// The base commit whose .worktreeinclude and octoflow.toml say what setup (crate::worktree_include,
+    /// crate::project_file) has yet to finish in worktree, if only the look at what an earlier base's setup left
+    /// there: from before the engine makes a tree there, or moves it to that commit, until all of it succeeded, so
+    /// that a resume runs it again. One left by a fix round's tree that is gone says nothing: the next tree's replaces
+    /// it. None for a tree that is set up or needs no setup, and in a state saved before there were setups. A full
+    /// commit id, held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
+    pub setup_owed: Option<String>,
+    /// True from a refusal that told the human to make the run's worktree themselves (Refusal::tree_by_hand) until the
+    /// run has taken that tree up (Workflow::take_up_tree_by_hand) or made one itself: a tree there is owed its setup
+    /// though setup_owed does not say so yet. Saved only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tree_by_hand: bool,
+    /// What the human had put in a worktree they made before its setup first ran, which setup_owed's setup therefore
+    /// leaves alone: the changes git would commit, as git status words their paths, and the files .worktreeinclude
+    /// lists. Kept until that setup succeeded, as a later try could not tell them from what an earlier one left. Saved
+    /// only when not empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brought_over: Vec<String>,
     /// What close did, one line such as "workspace closed; worktree deleted; branch deleted". Written by close_run,
     /// never by the run itself; a closed run is not resumed.
     pub closed: Option<String>,
@@ -250,6 +318,12 @@ pub struct RunState {
     /// Per locking step (Step::locks), by id: the paths its last turn locked, as Host::lock gives them. Their locked
     /// versions are in the commit at lock_ref(step id).
     pub locked: IndexMap<String, Vec<String>>,
+    /// Whether the run's local refs are named by its whole id, which no other run of the project has, as every run's
+    /// are since this field; false for one that an earlier release started, whose refs are named by its key
+    /// (RunState::refs_prefix). Settled at the run's start, as the refs it made stay under their names. Saved only
+    /// when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refs_by_id: bool,
     /// One record per editing turn that changed locked files, in the order of the turns. The files were restored once
     /// the record was saved.
     pub restored: Vec<Restored>,
@@ -344,9 +418,72 @@ pub struct WatchFix {
     /// (answered `question`), entered with the reply. Saved only when not empty.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub questions: BTreeSet<String>,
+    /// The commits off the run's branch that an error of the round told the human how to take over, until the resume
+    /// that finds whether they did (Workflow::settle_left_out). Saved only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<LeftOut>,
+    /// The commits made in the round's worktree before the round that the run's branch did not have as it began, by
+    /// full id: the round did not make them. Every other one made there counts as the round's, so all do in a round of
+    /// a release that did not save this, which reads as none. None, saved as null, until the round began, its worktree
+    /// ready for the first turn (Workflow::begin_fix_round). Saved only when None or not empty.
+    #[serde(
+        default = "none_made_before",
+        deserialize_with = "commits_made_before",
+        skip_serializing_if = "is_none_made_before"
+    )]
+    pub made_before: Option<BTreeSet<String>>,
+    /// The commits, by full id, that errors told the human how to take over and that they took over: each the last one
+    /// of a branch or a detached HEAD in the round's worktree, or of the run's branch before it was gone; and what such
+    /// an error left unnamed (LeftOut::unnamed). They do not stop the round, nor does what they hold, but where a
+    /// checkout or a rebase left the run's branch with what was taken over and it is gone. Once the human leaves a
+    /// commit out, those of the stops before that one go to went_without, with what they hold. A release that did not
+    /// save made_before has those from before the round here too. Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
+    pub known_off_branch: BTreeSet<String>,
+    /// The commits the round made off the run's branch, or had on it before it was gone, by full id, that the human was
+    /// told of when they left at least one of them out, or that the error left unnamed then: all of those, also one
+    /// they took over then or before (TODO.md, "A commit taken over with a conflict resolved can be asked for again").
+    /// They do not stop the round by themselves, but those the run's branch lacks are asked for again with a commit
+    /// made on top of them, or where a checkout or a rebase left the run's branch with them and it is gone
+    /// (Workflow::left_off). Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
+    pub went_without: BTreeSet<String>,
     /// The fields of the record this engine does not know, as read, written after its own.
     #[serde(flatten)]
     pub unknown: Object,
+}
+
+/// What a fix round told the human it left off the run's branch (WatchFix::left_out).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// The commits that errors named since the last resume that settled them, by full id: the last one on each other
+    /// branch, or on none, and those the run's was left at, where it was gone; but not those that the error left
+    /// unnamed. One that one error named and another left unnamed is here and in unnamed.
+    #[serde(deserialize_with = "commits_off_branch")]
+    pub commits: BTreeSet<String>,
+    /// Of the commits the run's branch then lacked, those the round made in its worktree, or had on the run's branch
+    /// when that went, by full id. The others that these places have are of what the round started a branch from, such
+    /// as a newer base, from before the round, or settled before.
+    #[serde(deserialize_with = "commits_off_branch")]
+    pub made: BTreeSet<String>,
+    /// Each such place that an error left unnamed -> the works by which it was: each commit made in the round's
+    /// worktree, also before the round, that it has and another place, named or itself here, lacks, or what that commit
+    /// was amended to, where that stands for it (Workflow::stands_for); whichever has its work in the files of the
+    /// other place. Empty where that has all of those commits themselves. By full id. Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_unnamed", skip_serializing_if = "BTreeMap::is_empty")]
+    pub unnamed: BTreeMap<String, BTreeSet<String>>,
+    /// Each commit made in the round's worktree whose author, date and subject another commit has too that makes
+    /// another change, or that git does not compare with it (a merge, or one beneath the other), by full id: a
+    /// cherry-pick with a conflict resolved, which is known by these three, does not tell which of them it is of. The
+    /// other one is another commit made there, or any that git had, by a ref or a log of any worktree, as an error was
+    /// raised; at an error after the first since a resume settled one, none that the run's branch has or had, where the
+    /// human's own picks are. All that were made there where git could not list what it had. Saved only when not empty.
+    #[serde(default, deserialize_with = "commits_off_branch", skip_serializing_if = "BTreeSet::is_empty")]
+    pub alike: BTreeSet<String>,
+    /// The commit the run's branch was at when the human was first told, by full id: what it has beyond that came
+    /// since.
+    #[serde(deserialize_with = "branch_told_at")]
+    pub branch_at: String,
 }
 
 /// How a fix round ended (WatchFix::ended). Saved as {"pushed": "<commit>"}, "changed_nothing", "answered" or
@@ -576,13 +713,15 @@ pub struct TurnRecord {
     /// without it is written back as it was read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited_seconds: Option<i64>,
-    /// Of seconds, how many the turn's role reported waiting on something outside the run (its waiting file,
-    /// crate::workflow::turn's waiting_path), its waits closed so far summed. A wait counts from the second poll in a
-    /// row that finds it, as the human is told of it (Workflow::poll_wait says why), to the one that finds it gone,
-    /// the turn's end, or the pass that finds its session not going on, so a wait withdrawn while no orchestrator
-    /// watched counts until the next one looks. None, and so absent from state.json and metrics.json, for a turn
-    /// that reported none, and in a record saved by an engine that did not keep it. Measured apart from
-    /// waited_seconds, so a permission asked while such a wait stood counts in both.
+    /// Of seconds, how many the turn waited on something outside the run, its waits closed so far summed: what its
+    /// role reported waiting on (its waiting file, crate::workflow::turn's waiting_path), and its agent's usage limit,
+    /// from the poll that finds the agent stopped at it to the one that finds it at work again, the tries between
+    /// included (Workflow::poll_limit). A reported wait counts from the second poll in a row that finds it, as the
+    /// human is told of it (Workflow::poll_wait says why), to the one that finds it gone, the turn's end, or the pass
+    /// that finds its session not going on, so a wait withdrawn while no orchestrator watched counts until the next
+    /// one looks. None, and so absent from state.json and metrics.json, for a turn that had none, and in a record
+    /// saved by an engine that did not keep it. Measured apart from waited_seconds, so a permission asked while such a
+    /// wait stood counts in both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_wait_seconds: Option<i64>,
     /// The wait on something outside the run that stands on the turn now, not yet in outside_wait_seconds; None, and
@@ -664,23 +803,77 @@ fn fix_round_head<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
         .map_err(|e| serde::de::Error::custom(format!("head: {e}")))
 }
 
+/// Reads commits a fix round saved as off the run's branch, each refused as fix_round_head refuses one.
+fn commits_off_branch<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeSet<String>, D::Error> {
+    all_commit_ids(BTreeSet::deserialize(d)?)
+}
+
+/// Reads WatchFix::made_before, null as None, each commit refused as commits_off_branch refuses one.
+fn commits_made_before<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<BTreeSet<String>>, D::Error> {
+    Option::deserialize(d)?.map(all_commit_ids).transpose()
+}
+
+/// Reads LeftOut::unnamed, each commit refused as commits_off_branch refuses one.
+fn commits_unnamed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, BTreeSet<String>>, D::Error> {
+    let unnamed: BTreeMap<String, BTreeSet<String>> = BTreeMap::deserialize(d)?;
+    all_commit_ids(unnamed.iter().flat_map(|(at, by)| [at].into_iter().chain(by)).cloned().collect())?;
+    Ok(unnamed)
+}
+
+/// commits, unless one is no full commit id.
+fn all_commit_ids<E: serde::de::Error>(commits: BTreeSet<String>) -> Result<BTreeSet<String>, E> {
+    let held: Result<_, E> = commits.into_iter().map(|c| held_to(c, is_commit_id, COMMIT_ID)).collect();
+    held.map_err(|e| E::custom(format!("commits off the branch: {e}")))
+}
+
+/// WatchFix::made_before of a round saved without it.
+fn none_made_before() -> Option<BTreeSet<String>> {
+    Some(BTreeSet::new())
+}
+
+/// Whether WatchFix::made_before reads the same when it is not saved.
+fn is_none_made_before(commits: &Option<BTreeSet<String>>) -> bool {
+    *commits == none_made_before()
+}
+
+/// Reads LeftOut::branch_at, refused as fix_round_head refuses a commit.
+fn branch_told_at<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d)
+        .and_then(|commit| held_to(commit, is_commit_id, COMMIT_ID))
+        .map_err(|e| serde::de::Error::custom(format!("branch_at: {e}")))
+}
+
 /// Reads a branch a run saved, or null for none, refusing text git takes for no branch's name: the branch goes to git
 /// as an argument, where text such as `--upload-pack=<command>` would be an option.
 fn optional_branch_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     optional_held_to(d, is_branch_name, "a git branch name")
 }
 
-/// Reads a directory a run saved, or null for none, refusing text that is not an absolute path: the directory goes to
-/// git as an argument, where text that starts with `-` would be an option. Absolute as on the project's machine, a Unix
-/// one, wherever this engine runs.
+/// The kind of text a saved directory is held_to.
+const ABSOLUTE_PATH: &str = "an absolute path";
+
+/// Whether path is absolute on the project's machine, a Unix one, wherever this engine runs.
+fn is_absolute_path(path: &str) -> bool {
+    path.starts_with('/')
+}
+
+/// Reads a directory a run saved, refusing text that is not an absolute path: the directory goes to git and to the
+/// desktop app's opener as an argument, where text that starts with `-` would be an option, and any other relative path
+/// would be taken from the directory the reading process happens to run in.
+fn absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    held_to(String::deserialize(d)?, is_absolute_path, ABSOLUTE_PATH)
+}
+
+/// absolute_path's, for a field that is null for none.
 fn optional_absolute_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    optional_held_to(d, |path| path.starts_with('/'), "an absolute path")
+    optional_held_to(d, is_absolute_path, ABSOLUTE_PATH)
 }
 
 /// A turn's wait on something outside the run while it stands (TurnRecord::waiting_on).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StandingWait {
-    /// What the role waits on, as the first line of its waiting file names it.
+    /// What the turn waits on: as the first line of the role's waiting file names it, or its agent's usage limit, with
+    /// when it resets or is tried again in the local time of the orchestrator's machine.
     pub on: String,
     /// When the wait was first found standing, as iso_utc writes it.
     pub since: String,
@@ -861,7 +1054,7 @@ impl TurnRecord {
             .map_err(|e| OrchestratorError(format!("the turn that wrote {} started at no time: {e}", self.file)))
     }
 
-    /// Have the turn wait on on, what its role reports it waits on outside the run, or on nothing for None: a new
+    /// Have the turn wait on on, something outside the run (StandingWait::on), or on nothing for None: a new
     /// wait starts now, a rewritten one takes on and keeps its start, and a withdrawn one ends now (end_wait). now
     /// gives the time, in seconds since the epoch, and is asked only by a new or withdrawn wait. Asking again for the
     /// wait that stands changes nothing. Errors: now's, which leave the record as it was, or end_wait's.
@@ -973,22 +1166,10 @@ pub fn run_key(run_id: &str) -> &str {
     run_id.rsplit('-').next().unwrap_or(run_id)
 }
 
-/// Where the run of run_id keeps its local refs, `refs/orchestrator/<key>/`, in the project's repository: its locks
-/// under locks_prefix and its rounds' snapshots under rounds_prefix. Nothing pushes them; the run's end in done
-/// deletes its locks (Workflow::clean_up_locks), and its close (cli::close::close_run) all of them.
+/// Where a run of run_id that names its refs by its key (RunState::refs_by_id) keeps them, `refs/orchestrator/<key>/`:
+/// two runs of one key share it.
 pub fn refs_prefix(run_id: &str) -> String {
     format!("{LOCAL_REFS_PREFIX}{}/", run_key(run_id))
-}
-
-/// Where the run of run_id keeps the commits of the files its steps locked, one ref per locking step
-/// (RunState::lock_ref).
-pub fn locks_prefix(run_id: &str) -> String {
-    format!("{}locked/", refs_prefix(run_id))
-}
-
-/// Where the run of run_id keeps its rounds' snapshots, `<rounds_prefix><n>` for round n (RunState::round_ref).
-pub fn rounds_prefix(run_id: &str) -> String {
-    format!("{}round/", refs_prefix(run_id))
 }
 
 impl RunState {
@@ -1006,6 +1187,10 @@ impl RunState {
             workspace_id: String::new(),
             root_pane: String::new(),
             base: None,
+            base_owed: false,
+            start_commit: None,
+            head_before_turns: None,
+            origin_urls: None,
             base_branch: None,
             merged_base: None,
             branch: None,
@@ -1047,11 +1232,15 @@ impl RunState {
             prompt_overrides: IndexMap::new(),
             branch_cleanup: None,
             worktree: None,
+            setup_owed: None,
+            tree_by_hand: false,
+            brought_over: Vec::new(),
             closed: None,
             turns: Turns::default(),
             quality_rounds: Vec::new(),
             blocked: None,
             locked: IndexMap::new(),
+            refs_by_id: false,
             restored: Vec::new(),
             proofs: Vec::new(),
             unknown: Object::new(),
@@ -1099,8 +1288,8 @@ impl RunState {
     }
 
     /// The state of a saved state.json object that from_saved refuses, as far as it reads: each of its fields that
-    /// reads as RunState's field of that name, every other field at new's defaults, and the fields RunState does not
-    /// have in unknown. For showing a run of another format (SavedRun::shown), never for acting on it.
+    /// reads as RunState's field of that name, every other field at new's defaults, cwd empty, and the fields RunState
+    /// does not have in unknown. For showing a run of another format (SavedRun::shown), never for acting on it.
     fn from_readable_fields(saved: &Object) -> RunState {
         let mut fields = blank_fields();
         let known: std::collections::HashSet<String> = fields.keys().cloned().collect();
@@ -1116,9 +1305,14 @@ impl RunState {
                 fields.shift_remove(key);
             }
         }
+        let cwd_reads = fields.get("cwd") == saved.get("cwd");
         let Ok(mut state) = serde_json::from_value::<RunState>(Value::Object(fields)) else {
             unreachable!("every field is new's or one that reads")
         };
+        if !cwd_reads {
+            // blank_fields' stand-in, which would name a directory the run is not in.
+            state.cwd.clear();
+        }
         state.unknown =
             saved.iter().filter(|(k, _)| !known.contains(k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
         state
@@ -1262,6 +1456,12 @@ impl RunState {
         run_dir(&self.cwd, &self.run_id)
     }
 
+    /// Where the run's own git worktree goes in its project, given as cwd: made there by a --worktree run, or for a fix
+    /// round of a run in the project's checkout. The run saves the path as worktree once it is to have one.
+    pub fn own_worktree(&self, cwd: &str) -> String {
+        format!("{cwd}/{WORKTREES_DIR}/{}", self.key())
+    }
+
     /// Where the watch is (watch), as the run's log words it and `show` while the run is running
     /// (RunRecord::watch_words): the stage's words, for
     /// WatchStage::Fixing with what the round answers and its number, "fixing failing check build (round 2 of 3)", or
@@ -1291,18 +1491,39 @@ impl RunState {
         self.worktree.as_deref().unwrap_or(&self.cwd)
     }
 
+    /// The commit that tells the run's own work from what was there before it: start_commit, or base in a run saved
+    /// without one. None for a run without a base.
+    pub fn work_start(&self) -> Option<&str> {
+        let base = self.base.as_deref()?;
+        Some(self.start_commit.as_deref().unwrap_or(base))
+    }
+
     /// What a step's prompt tells the agent the change is: the diff against the base plus the untracked files, or for
     /// a project that is not a git repository (no base), the Builder's report. Both git commands carry the flag that
     /// stops the user's git config from hiding something from the agent, as `git_diff` (host.rs) does for the engine's
     /// own diffs: `--no-relative` against `diff.relative` in a work_dir below the top level, and
     /// `--untracked-files=all` against `status.showUntrackedFiles = no` (with `all`, the files in a new directory are
     /// listed one by one).
-    pub fn change_description(&self) -> String {
-        match self.base.as_deref() {
-            Some(base) => format!(
-                "`git diff --no-relative {base}` in {}, plus the untracked files `git status --porcelain --untracked-files=all` lists",
+    ///
+    /// The commits between the base and where the run's own work starts are part of it, as they are judged with it;
+    /// earlier says what the text makes of them.
+    pub fn change_description(&self, earlier: EarlierCommits) -> String {
+        let since = |commit: &str| {
+            format!(
+                "`git diff --no-relative {commit}` in {}, plus the untracked files \
+                 `git status --porcelain --untracked-files=all` lists",
                 self.work_dir()
+            )
+        };
+        match self.base.as_deref().zip(self.work_start()) {
+            Some((_, start)) if earlier == EarlierCommits::LeftOut => since(start),
+            Some((base, start)) if earlier == EarlierCommits::Vouched => format!(
+                "{}; the commits `git log {base}..{start}` lists were there before this run and are published with its \
+                 change, so read them as part of it, but do not ask for them to be taken out because the spec or the \
+                 task does not name them",
+                since(base)
             ),
+            Some((base, _)) => since(base),
             None => format!("the files the Builder's report lists, in {} (not a git repository)", self.work_dir()),
         }
     }
@@ -1312,15 +1533,37 @@ impl RunState {
         format!("{}/proofs-{n}", self.dir())
     }
 
+    /// Where the run keeps its local refs in the project's repository: its locks under locks_prefix and its rounds'
+    /// snapshots under rounds_prefix. `refs/orchestrator/<run id>/`, or by the key in a run without refs_by_id, which
+    /// may share it (crate::run_refs::shared_with). Nothing pushes them; the run's end in done deletes its locks
+    /// (Workflow::clean_up_locks), and its close (cli::close::close_run) all of them.
+    pub fn refs_prefix(&self) -> String {
+        if self.refs_by_id {
+            format!("{LOCAL_REFS_PREFIX}{}/", self.run_id)
+        } else {
+            refs_prefix(&self.run_id)
+        }
+    }
+
+    /// Where the run keeps the commits of the files its steps locked, one ref per locking step (lock_ref).
+    pub fn locks_prefix(&self) -> String {
+        format!("{}locked/", self.refs_prefix())
+    }
+
+    /// Where the run keeps its rounds' snapshots, `<rounds_prefix><n>` for round n (round_ref).
+    pub fn rounds_prefix(&self) -> String {
+        format!("{}round/", self.refs_prefix())
+    }
+
     /// The local ref of the commit that holds the files the step locked.
     pub fn lock_ref(&self, step_id: &str) -> String {
-        format!("{}{step_id}", locks_prefix(&self.run_id))
+        format!("{}{step_id}", self.locks_prefix())
     }
 
     /// The local ref of round n's snapshot: the work dir as round n's last editing turn left it, committed on top of
     /// round n−1's snapshot, or of base for round 1 or where round n−1 has none (Workflow::save_round).
     pub fn round_ref(&self, n: u32) -> String {
-        format!("{}{n}", rounds_prefix(&self.run_id))
+        format!("{}{n}", self.rounds_prefix())
     }
 
     /// The default workflow's spec; the quality files below are every workflow's.
@@ -1356,6 +1599,13 @@ impl RunState {
     /// round's quality file.
     pub fn gate_dir(&self, n: u32, q: u32) -> String {
         format!("{}/gate-{n}-{q}", self.dir())
+    }
+
+    /// The directory the setup of the run's worktrees keeps its jobs in (crate::host_job), one `job-<k>` for each copy
+    /// of files and each setup command started, with what it printed in job.log and, for a copy, the files' paths, each
+    /// ended by a NUL, in `files`.
+    pub fn setup_dir(&self) -> String {
+        format!("{}/setup", self.dir())
     }
 
     /// The Builder's answer to quality-<n>-<q>.md.
@@ -1551,7 +1801,7 @@ impl SavedRun {
     }
 
     /// The run's state as far as it reads, for what list and show print: for an unreadable run, each field of its
-    /// state.json that reads as that field, the rest at RunState::new's defaults. Never to act on.
+    /// state.json that reads as that field, the rest at RunState::new's defaults, cwd empty. Never to act on.
     pub fn shown(&self) -> &RunState {
         &self.state
     }
@@ -1584,17 +1834,24 @@ pub fn find_run<'r>(runs: &'r [SavedRun], run_ref: &str, cwd: &str) -> Result<&'
     }
 }
 
-/// Every field of state.json, format included, each with a new run's value: all the fields RunState knows.
+/// Every field of state.json, format included, each with a new run's value: all the fields RunState knows. They
+/// read as a RunState, so cwd, which has no default, is a stand-in that reads: "/".
 fn blank_fields() -> Object {
-    let Value::Object(mut fields) = RunState::new("", "", "").to_json() else {
+    let Value::Object(mut fields) = RunState::new("", "", "/").to_json() else {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
-    // merged_base, issue, watch_pr, answer_reviews, review_bots, watch, open_questions, max_watch_fixes and watch_fixes.
+    // base_owed, start_commit, head_before_turns, origin_urls, merged_base, issue, watch_pr, answer_reviews,
+    // review_bots, watch, open_questions, max_watch_fixes, watch_fixes, setup_owed, tree_by_hand, brought_over and
+    // refs_by_id.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("push_only".into(), Value::Null);
     fields.insert("issue".into(), Value::Null);
+    fields.insert("base_owed".into(), Value::Bool(false));
+    fields.insert("start_commit".into(), Value::Null);
+    fields.insert("head_before_turns".into(), Value::Null);
+    fields.insert("origin_urls".into(), Value::Null);
     fields.insert("merged_base".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));
@@ -1603,6 +1860,10 @@ fn blank_fields() -> Object {
     fields.insert("open_questions".into(), Value::from(0));
     fields.insert("max_watch_fixes".into(), Value::from(DEFAULT_MAX_WATCH_FIXES));
     fields.insert("watch_fixes".into(), Value::Array(vec![]));
+    fields.insert("setup_owed".into(), Value::Null);
+    fields.insert("tree_by_hand".into(), Value::Bool(false));
+    fields.insert("brought_over".into(), Value::Array(vec![]));
+    fields.insert("refs_by_id".into(), Value::Bool(false));
     fields
 }
 

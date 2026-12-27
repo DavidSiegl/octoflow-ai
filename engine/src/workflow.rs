@@ -7,7 +7,7 @@
 //! machine a driver feeds, were weighed and not taken: the first needs a type per variant of a fake and forwards
 //! everything, the second fits none of the tests, which script fakes rather than feed a machine events.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -21,31 +21,40 @@ use crate::error::OrchestratorError;
 use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
-use crate::host::{git_status, holds_nothing, without_credentials, Host, PushError, Scanned};
+use crate::host::{
+    git_status, holds_nothing, shlex_quote, tracking_ref, Host, LeaksFound, Published, PushError, Scanned, GATE_SCANS,
+    PUSH_SCANS,
+};
+use crate::host_job::{self, StartError};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
 use crate::local_gate;
+use crate::origin_urls::url_shown;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
 use crate::pipeline::{past_the_steps, Pipeline, Step, DONE, PUBLISH, QUALITY, WATCH};
-use crate::project_dir::checkout_runs;
+use crate::project_dir::{checkout_runs, CheckoutRun};
 use crate::prompts::Prompts;
 use crate::proofs::PROOF_TIMEOUT;
 use crate::pull_request::{
-    branch_name, commit_note, commit_title, pr_body, provenance, spec_title, uncut_pr_body, GateEvidence, QualityFile,
+    branch_name, commit_note, commit_title, is_branch_of, pr_body, provenance, spec_title, uncut_pr_body, GateEvidence,
+    QualityFile,
 };
 use crate::quality::parse_gate;
+use crate::run_branch::{branch_fate, BranchFate};
 use crate::run_commands::RunCommands;
+use crate::run_worktree::{refused_worktree, run_worktree, RunWorktree, Work};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, PushOnly, RunState, SavedRun};
+use crate::state::{AgentStart, PushOnly, RunState};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
 use crate::workflow_file::{run_pipeline, workflow_definition};
 use step_prompt::RunView;
 
 mod gate_switch;
 mod locks;
+mod off_branch;
 mod origin;
 mod owner;
 mod proof_runs;
@@ -53,11 +62,12 @@ mod quality_rounds;
 mod round_refs;
 mod step_prompt;
 mod system;
+mod tree_setup;
 mod turn;
 mod watch;
 
 pub use gate_switch::{check_gate_mid_run, turn_quality_gate_off, turn_quality_gate_on};
-pub(crate) use origin::{origin_unreachable, reaching_origin};
+pub(crate) use origin::reaching_origin;
 pub use system::{machine_zone, DesktopNotify, LocalHuman, NotifyCommand, SystemClocks};
 
 #[cfg(test)]
@@ -67,9 +77,10 @@ mod tests;
 
 /// The longest one blocking call the orchestrator makes between two heartbeats may take, in seconds: a command that
 /// reaches the network, a secret scan, any other command Host runs, a herdr command (an agent's start or wait among
-/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. The local gate's job
-/// is not among them, nor is QUALITY_TIMEOUT: the job is polled with the heartbeat kept (Workflow::poll). A new limit
-/// on a call made between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
+/// them), a proof with the grace its host gives it, and a slow step of the orchestrator's checks. What a job on the
+/// host may take (crate::host_job) is not among them, as QUALITY_TIMEOUT for the local gate's and SETUP_TIMEOUT for
+/// each job of a worktree's setup: a job is polled with the heartbeat kept (Workflow::await_job). A new limit on a call
+/// made between beats belongs here. It lives here, with the heartbeat, rather than in crate::constants beside
 /// STALE_SECONDS, because it reads the limits of host, herdr, proofs and checks, which import crate::constants.
 const LONGEST_UNBEATEN_CALL: u64 = largest(&[
     NETWORK_TIMEOUT,
@@ -141,8 +152,8 @@ pub struct RunSettings {
     /// (Pipeline::seeded_start): written as the contract step's file before the run's first state.json, where a
     /// resume, which is given none, finds it. None for every other run.
     pub spec: Option<SpecFile>,
-    /// How the run's hints word a command for the human to type, such as the one that closes another run; not saved,
-    /// since a resume may be typed with other flags than the run's start.
+    /// How the run's hints word a command for the human to type about a run of its project; not saved, since a
+    /// resume may be typed with other flags than the run's start.
     pub commands: RunCommands,
 }
 
@@ -514,9 +525,13 @@ impl<'a> Workflow<'a> {
     fn check_start(&mut self) -> Outcome<()> {
         // A watch reads the pull request alone: it needs neither the working tree nor the tools the steps did.
         if self.state.phase == WATCH {
-            return Ok(());
+            return self.hold_origin();
         }
         self.check_alone()?;
+        self.hold_origin()?;
+        if self.state.worktree.is_some() && !self.done_with_worktree() {
+            self.state.worktree = Some(self.own_worktree_for(Work::Steps)?);
+        }
         // Round 0: the run has not reached its first editing step, so it has no base or branch yet.
         if self.state.round == 0 {
             return self.check_before_interview();
@@ -525,16 +540,60 @@ impl<'a> Workflow<'a> {
             self.check_worktree()?;
         }
         self.check_branch()?;
+        self.take_owed_base()?;
         // gitleaks and the gate's tools may have gone since the run last started.
         self.check_gitleaks()?;
         if self.gate_ahead() {
             local_gate::preflight(self.host)?;
         }
+        // Last, since it may take minutes. A run past its steps starts no role in this worktree.
+        if self.state.worktree.is_some() && !past_the_steps(&self.state.phase) {
+            self.set_up_tree()?;
+        }
         Ok(())
     }
 
+    /// Hold a run that is still to reach origin to origin's URLs (RunState::origin_urls): take the ones of now for the
+    /// run's while no agent was launched that could have changed them, so that a start refused for origin's URL can be
+    /// made again with another, or when the run has none saved; else check that they are still the run's. Whatever
+    /// reaches origin later checks them again (reaching_origin, Host::push_branch). A project without a commit or an
+    /// origin is left to the checks that refuse it. Errors: they are others (OriginUrls::changed_to); git's; saving
+    /// fails.
+    fn hold_origin(&mut self) -> Outcome<()> {
+        let s = &self.state;
+        let makes_worktree = s.worktree.is_some() && s.round == 0;
+        let reaches_origin = self.will_push() || s.watch_pr || makes_worktree;
+        if !reaches_origin || self.host.git_head(&s.cwd)?.is_none() {
+            return Ok(());
+        }
+        let launched = !s.agents.is_empty() || !s.turns.is_empty();
+        if launched && s.origin_urls.is_some() {
+            return Ok(self.require_origin()?);
+        }
+        self.state.origin_urls = self.host.origin_urls(&s.cwd)?;
+        // Before the first agent, the run is saved again in any case.
+        if launched {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// The error that origin's URLs in the project's checkout are no longer the run's (OriginUrls::changed_to); None
+    /// while they are, and for a run that has none saved. Errors: git's.
+    fn origin_change(&self) -> Result<Option<OrchestratorError>, OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let Some(saved) = &self.state.origin_urls else { return Ok(None) };
+        Ok(saved.changed_to(self.host.origin_urls(cwd)?.as_ref(), cwd))
+    }
+
+    /// Fail if origin's URLs are no longer the run's, as origin_change says. Errors: git's too.
+    fn require_origin(&self) -> Result<(), OrchestratorError> {
+        self.origin_change()?.map_or(Ok(()), Err)
+    }
+
     /// Open the run's worktree, if it has one, and fail if the run could not push what it makes, run its quality
-    /// gate or open its pull request, before the Spec Collector's first turn.
+    /// gate or open its pull request, before the Spec Collector's first turn; then set the worktree up, last, since
+    /// that alone may take minutes.
     fn check_before_interview(&mut self) -> Outcome<()> {
         if self.state.worktree.is_some() {
             self.open_worktree()?;
@@ -545,6 +604,16 @@ impl<'a> Workflow<'a> {
         }
         if self.state.pull_request && self.state.worktree.is_none() {
             self.check_repo()?;
+        }
+        self.note_head_before_turns()?;
+        self.set_up_tree()
+    }
+
+    /// Take where HEAD is as RunState::head_before_turns, unless the run has had a turn or has it already. Not saved
+    /// here: the run is saved again before it starts any agent, or as it fails. Errors: git's.
+    fn note_head_before_turns(&mut self) -> Result<(), OrchestratorError> {
+        if self.state.head_before_turns.is_none() && self.state.turns.is_empty() {
+            self.state.head_before_turns = self.host.git_head(self.state.work_dir())?;
         }
         Ok(())
     }
@@ -567,7 +636,8 @@ impl<'a> Workflow<'a> {
         local_gate::preflight(self.host)
     }
 
-    /// Before the interview, check out origin's base branch, detached, in the run's worktree.
+    /// Before the interview, check out origin's base branch, detached, in the run's worktree, which is then owed the
+    /// setup that base asks for (owe_setup).
     ///
     /// The base branch is the one checked out in the project. The checkout itself is left as it is, so it need not be
     /// clean or up to date, and the human can go on working in it.
@@ -578,12 +648,11 @@ impl<'a> Workflow<'a> {
                 "{cwd} is not a git repository with a commit, which --worktree needs"
             ))));
         }
-        let branch = self.host.git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        if branch == "HEAD" {
+        let Some(branch) = self.host.checked_out_branch(&cwd)? else {
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "{cwd} is on a detached HEAD; --worktree bases the run on the checked-out branch, so check one out"
             ))));
-        }
+        };
         if !self.host.has_origin(&cwd)? {
             return Err(Stopped::Failed(OrchestratorError(format!(
                 "--worktree starts the run from {REMOTE}'s branch, and {cwd} has no {REMOTE}"
@@ -601,19 +670,56 @@ impl<'a> Workflow<'a> {
             return Ok(());
         }
         let base_branch = self.base_branch()?;
-        let upstream = self.fetch(&base_branch)?;
-        self.host.add_worktree(&cwd, &worktree, &upstream)?;
+        let base = self.fetch(&base_branch)?;
+        self.owe_setup(&base, vec![])?;
+        let added = self.host.add_worktree(&cwd, &worktree, &base);
+        // Also for a tree made anew by a resume, which has none of what the run's turns did in the one that is gone.
+        // git may fail with the tree made, as by its post-checkout hook or a Ctrl-C while that runs, and a resume then
+        // goes on in that tree. After a try that made none, the tree that was away may be back, with the commit
+        // recorded for it.
+        let interrupt = self.interrupt;
+        interrupt.finally(|| {
+            if added.is_ok() || self.host.is_worktree(&cwd, &worktree)? {
+                self.state.head_before_turns = Some(base);
+                self.save()?;
+            }
+            Outcome::Ok(())
+        })?;
+        added?;
         self.human.log(&format!("run {run_id} in worktree {worktree}, at {REMOTE}/{base_branch}"));
-        self.save()
+        Ok(())
     }
 
-    /// Fail if the run's worktree, which holds its change, is gone; unless origin has the change
-    /// (RunState::published), or the run has none to lose (RunState::nothing_to_publish).
+    /// The path of the run's own worktree (RunState::own_worktree), whether or not it is made yet, for the run to do
+    /// work there, and in no other. Errors: the run is refused another one, which stays untouched (refused_worktree);
+    /// its agents are then closed, as one that was started there would go on there after a resume, or where this
+    /// orchestrator runs in their place, the error has the human close it; and where the human is to make the run's own,
+    /// that is noted for the resume (RunState::tree_by_hand), saved as the run fails. git's or a fetch's.
+    fn own_worktree_for(&mut self, work: Work) -> Outcome<String> {
+        let s = &self.state;
+        if let Some(refusal) = refused_worktree(self.host, &s.cwd, s, work, |branch| self.fetch(branch))? {
+            let left_open = self.agents.close_unless_inside(s, self.human);
+            self.state.tree_by_hand |= refusal.tree_by_hand;
+            let Some(place) = left_open else { return Err(refusal.error.into()) };
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "{refusal}, from outside {place}: close that first, as the run's agents in it may still work in the \
+                 other worktree"
+            ))));
+        }
+        Ok(s.own_worktree(&s.cwd))
+    }
+
+    /// Whether the run has no work left in the worktree its steps used: they are over, and origin has the change
+    /// (RunState::published) or the run has none (RunState::nothing_to_publish).
+    fn done_with_worktree(&self) -> bool {
+        past_the_steps(&self.state.phase) && (self.state.published() || self.state.nothing_to_publish)
+    }
+
+    /// Fail if the run's worktree, which holds its change, is gone, unless the run is done with it.
     fn check_worktree(&self) -> Result<(), OrchestratorError> {
         let s = &self.state;
         let worktree = s.worktree.as_deref().unwrap_or_default();
-        let nothing_to_lose = s.published() || s.nothing_to_publish;
-        if nothing_to_lose || self.host.is_worktree(&s.cwd, worktree)? {
+        if self.done_with_worktree() || self.host.is_worktree(&s.cwd, worktree)? {
             return Ok(());
         }
         Err(OrchestratorError(format!(
@@ -625,9 +731,9 @@ impl<'a> Workflow<'a> {
 
     /// The runs in this run's checkout other than this one, those of a directory kept apart included, as
     /// checkout_runs gives them. Errors: as checkout_runs'.
-    fn other_runs(&self) -> Result<Vec<SavedRun>, OrchestratorError> {
+    fn other_runs(&self) -> Result<Vec<CheckoutRun>, OrchestratorError> {
         let mut runs = checkout_runs(self.host, &self.state.cwd)?;
-        runs.retain(|run| run.shown().run_id != self.state.run_id);
+        runs.retain(|run| run.saved.shown().run_id != self.state.run_id);
         Ok(runs)
     }
 
@@ -644,11 +750,11 @@ impl<'a> Workflow<'a> {
         }
         for run in self.other_runs()? {
             // As far as it reads: a run another release drives shares the checkout too.
-            let other = run.shown();
+            let other = run.saved.shown();
             if other.worktree.is_some() || other.phase == WATCH {
                 continue;
             }
-            if let Some(why) = run.condition(self.machine).running_why() {
+            if let Some(why) = run.saved.condition(self.machine).running_why() {
                 return Err(OrchestratorError(format!(
                     "run {} is running in {} ({why}); one run at a time per checkout: wait for it, stop it, or \
                      use another clone",
@@ -707,12 +813,13 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
-    /// Close the place of a run that just failed, if it launched no agent (Agents::close_unused). Before the release,
+    /// Close the place of a run that just failed, if it launched no agent: it shows nothing of what happened, and a
+    /// resume opens another. Not one this orchestrator runs in (Agents::close_unless_inside). Before the release,
     /// once a save has shown the run to be this orchestrator's still: another that resumes it keeps its place, and may
     /// have agents there. A save that fails leaves the place for `close`, and the release after it logs why.
     fn close_unused_place(&mut self) {
         if self.state.agents.is_empty() && self.save().is_ok() {
-            self.agents.close_unused(&self.state, self.human);
+            self.agents.close_unless_inside(&self.state, self.human);
         }
     }
 
@@ -841,12 +948,11 @@ impl<'a> Workflow<'a> {
         if self.host.git_head(&cwd)?.is_none() {
             return Err(OrchestratorError(format!("{cwd} is not a git repository with a commit; pass --no-pr")));
         }
-        let branch = self.host.git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        if branch == "HEAD" {
+        let Some(branch) = self.host.checked_out_branch(&cwd)? else {
             return Err(OrchestratorError(format!(
                 "{cwd} is on a detached HEAD; check out the branch the pull request targets"
             )));
-        }
+        };
         self.check_origin_on_github()?;
         let taken = self.base_to_take(&branch)?;
         self.require_clean()?;
@@ -866,10 +972,28 @@ impl<'a> Workflow<'a> {
         Ok(())
     }
 
+    /// Bring base_branch, which the project's checkout is on, up to origin's, and return the commit HEAD is then at,
+    /// which holds the one fetched: the commit the run's own work starts from. Errors: as Host::fast_forward's, after
+    /// the retries; the branch was moved meanwhile to a commit that does not hold the one fetched, which names both;
+    /// git's.
+    fn updated_base(&self, base_branch: &str) -> Result<String, OrchestratorError> {
+        let cwd = &self.state.cwd;
+        let fetched = self.reaching_origin(|| self.host.fast_forward(cwd, base_branch))?;
+        let start = self.head_commit(cwd)?;
+        if !self.host.is_ancestor(cwd, &fetched, &start)? {
+            return Err(OrchestratorError(format!(
+                "{cwd} is at {start}, which does not hold {fetched}, the commit of {REMOTE}/{base_branch} that \
+                 {base_branch} was just brought up to: something else moved it meanwhile. See that nothing else works \
+                 in that checkout, and resume the run, which brings {base_branch} up to {REMOTE}'s again"
+            )));
+        }
+        Ok(start)
+    }
+
     /// Fail before the interview if gh finds no GitHub repository at origin, as it is to open the run's pull request
     /// there (Host::github_repository); a run that opens none is not checked. Errors also when the project has no
-    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. No error shows a
-    /// credential in origin's URL, since the run saves its error.
+    /// origin, and when gh cannot tell, which a short outage of GitHub is waited out for first. The refusal
+    /// shows origin's URL by url_shown, since the run saves its error.
     fn check_origin_on_github(&self) -> Result<(), OrchestratorError> {
         if !self.state.opens_pull_request() {
             return Ok(());
@@ -888,7 +1012,7 @@ impl<'a> Workflow<'a> {
             None => Err(OrchestratorError(format!(
                 "gh finds no GitHub repository at {REMOTE}, {}, to open the run's pull request in; pass --no-pr, or \
                  point {REMOTE} at a GitHub repository that gh is logged in to see",
-                without_credentials(url)
+                url_shown(url)
             ))),
         }
     }
@@ -902,8 +1026,8 @@ impl<'a> Workflow<'a> {
         let cwd = &self.state.cwd;
         let switch = || -> Result<(), OrchestratorError> {
             if self.host.branch_commit(cwd, base)?.is_none() {
-                let upstream = self.fetch(base)?;
-                self.host.git(cwd, &["branch", "--quiet", "--track", base, &upstream])?;
+                self.fetch(base)?;
+                self.host.git(cwd, &["branch", "--quiet", "--track", base, &tracking_ref(base)])?;
             }
             self.host.git(cwd, &["switch", "--quiet", base]).map(drop)
         };
@@ -931,7 +1055,7 @@ impl<'a> Workflow<'a> {
     /// leaves it, and that closed run, alone while this run is not closed (cli::prune::prune_branches), as deleting it
     /// would close this run's pull request; this run's own sweep, before it records it, spares it as the branch checked
     /// out (cli::prune::sweep_branches). The error says to check out that run's base, after the run ends when it is
-    /// running; for a run not closed, also to close it once done: by the command RunSettings::commands words, or from
+    /// running; for a run not closed, also to close it once done: by the command CheckoutRun::commands words, or from
     /// the desktop app for one of its runs. Errors also when origin cannot be asked, naming the closed run whose branch
     /// it was asked about. Errors, after those checks, as base_on_origin's.
     fn base_to_take(&self, branch: &str) -> Result<Option<String>, OrchestratorError> {
@@ -940,7 +1064,7 @@ impl<'a> Workflow<'a> {
             return Ok(None);
         }
         for run in self.other_runs()? {
-            let other = run.shown();
+            let other = run.saved.shown();
             if other.branch.as_deref() != Some(branch) {
                 continue;
             }
@@ -961,7 +1085,7 @@ impl<'a> Workflow<'a> {
                 }
                 format!("which origin does not have; check out {base}")
             } else {
-                match run.condition(self.machine).running_why() {
+                match run.saved.condition(self.machine).running_why() {
                     Some(why) => {
                         format!("which is running ({why}); wait for it to end, then check out {base}")
                     }
@@ -971,7 +1095,7 @@ impl<'a> Workflow<'a> {
                     ),
                     _ => format!(
                         "which is not closed; check out {base}, and close that run with `{}` once you are done with it",
-                        self.commands.on_run("close", id)
+                        run.commands(&self.commands).on_run("close", id)
                     ),
                 }
             };
@@ -1043,67 +1167,51 @@ impl<'a> Workflow<'a> {
     /// which it asked for with its pull request.
     fn check_gitleaks(&self) -> Result<(), OrchestratorError> {
         if self.will_push() {
-            self.host.check_gitleaks(Scanned::Unpublished)
+            self.host.check_gitleaks(PUSH_SCANS)
         } else if self.gate_ahead() {
-            self.host.check_gitleaks(Scanned::SinceBase)
+            self.host.check_gitleaks(GATE_SCANS)
         } else {
             Ok(())
         }
     }
 
-    /// Fail if HEAD is not the run's branch, which holds the Builder's uncommitted change until publishing; a run
-    /// with nothing to publish, whose branch publish is leaving, is not checked.
-    ///
-    /// Otherwise the commit lands on whatever the human checked out, and the run's branch is pushed without it.
-    fn check_branch(&self) -> Result<(), OrchestratorError> {
-        let s = &self.state;
-        let branch = match &s.branch {
-            Some(b) if self.will_push() => b,
-            _ => return Ok(()),
-        };
-        let current = self.host.git(s.work_dir(), &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        // A detached HEAD reads as "HEAD", so it never matches.
-        if &current != branch {
-            return Err(OrchestratorError(format!(
-                "{} is on {current}, not {branch}, which holds this run's change; check out {branch} and resume",
-                s.work_dir()
-            )));
-        }
-        Ok(())
-    }
-
-    /// Whether the run's work dir holds nothing git tracks that differs from the run's base: no change git status
-    /// shows, ignored files aside, and HEAD still at base. False for a run without a base yet.
-    fn tracked_unchanged(&self) -> Result<bool, OrchestratorError> {
-        let work_dir = self.state.work_dir();
-        Ok(git_status(self.host, work_dir)?.trim().is_empty()
-            && self.state.base.is_some()
-            && self.host.git_head(work_dir)? == self.state.base)
-    }
-
     /// Fail if the working tree has uncommitted changes: the commit takes every change in it, so it must hold only
-    /// the Builder's.
+    /// the Builder's. The error says what to do with them, which differs once a run that is not to push has been
+    /// started: what is committed after that is judged as its change (base_where_started).
     fn require_clean(&self) -> Result<(), OrchestratorError> {
         let work_dir = self.state.work_dir();
         let dirty = git_status(self.host, work_dir)?;
         if !dirty.trim().is_empty() {
+            let advice = if !self.state.pull_request && self.state.head_before_turns.is_some() {
+                "stash them first, which keeps them out of the run's change; what is committed now is judged as part \
+                 of it"
+            } else {
+                "commit or stash them first"
+            };
             return Err(OrchestratorError(format!(
-                "{work_dir} has uncommitted changes; commit or stash them first:\n{}",
+                "{work_dir} has uncommitted changes; {advice}:\n{}",
                 dirty.trim_end()
             )));
         }
         Ok(())
     }
 
-    /// reach, a call of the host's that reaches origin, tried again through a short outage of origin, as
-    /// origin::reaching_origin tries it.
-    fn reaching_origin<T>(&self, reach: impl FnMut() -> Result<T, OrchestratorError>) -> Result<T, OrchestratorError> {
-        origin::reaching_origin(self.clocks, self.human, self.interrupt, reach)
+    /// reach, a call of the host's that reaches origin from the project's checkout, tried again through a short outage
+    /// of origin, as origin::reaching_origin tries it; before each try, origin's URLs are checked to be the run's.
+    /// Errors: they are not (require_origin); else as origin::reaching_origin's.
+    fn reaching_origin<T>(
+        &self,
+        mut reach: impl FnMut() -> Result<T, OrchestratorError>,
+    ) -> Result<T, OrchestratorError> {
+        origin::reaching_origin(self.clocks, self.human, self.interrupt, || {
+            self.require_origin()?;
+            reach()
+        })
     }
 
-    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: its remote-tracking
-    /// ref, which the run's worktree, if it has one, reads as the checkout does. Errors: as Host::fetch's, after the
-    /// retries.
+    /// Host::fetch of origin's branch for the run, tried again through a short outage of origin: the
+    /// commit it is at, which the run's worktree, if it has one, has as the checkout does. Errors: as Host::fetch's,
+    /// after the retries.
     fn fetch(&self, branch: &str) -> Result<String, OrchestratorError> {
         // Never in the worktree: git resolves a relative origin URL, such as ../origin.git, against the directory it
         // runs in, and the human wrote it for the checkout.
@@ -1192,11 +1300,12 @@ impl<'a> Workflow<'a> {
         // Only the round's first report is spared the gate: from quality round 1 on, the round's quality files are the
         // gate's record of it, and the report the next step reads is numbered by quality_round (Step::last_path).
         let gate_on = self.state.quality_gate.is_on();
-        let unjudgeable = step.quality_gated && gate_on && self.state.quality_round == 0 && self.tracked_unchanged()?;
+        let unjudgeable =
+            step.quality_gated && gate_on && self.state.quality_round == 0 && self.view().tracked_unchanged()?;
         if unjudgeable {
             self.human.log(&format!(
-                "[quality] round {n}: nothing tracked changed since the base, so there is nothing to judge; skipping \
-                 the quality step"
+                "[quality] round {n}: the run changed nothing git tracks, so there is nothing to judge; skipping the \
+                 quality step"
             ));
         } else if step.quality_gated && (gate_on || self.state.quality_round > 0) {
             // The report goes to the next quality round. A round whose gate resume turned off since its last quality
@@ -1260,17 +1369,80 @@ impl<'a> Workflow<'a> {
     /// Make step the current one, in round n, and save that; the first editing step starts round 1.
     fn goto(&mut self, step: &Step, mut n: u32) -> Outcome<()> {
         if n == 0 && step.edits {
-            if self.state.pull_request {
-                self.switch_to_branch()?;
-            }
             // Here, before the first editing step and after the base branch was fast-forwarded: every later step,
-            // resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile. Only a
-            // watch's fix round moves it later (watch.rs, fix_round).
-            self.state.base = self.host.git_head(self.state.work_dir())?;
+            // resumed or not, diffs against this base, even if the human commits the Builder's work meanwhile.
+            let start = match self.state.pull_request {
+                true => Some(self.switch_to_branch()?),
+                false => self.host.git_head(self.state.work_dir())?,
+            };
+            self.state.base = start.as_deref().map(|start| self.base_of_work_from(start)).transpose()?;
+            self.state.start_commit = start;
             n = 1;
         }
         self.state.phase = step.id.clone();
         self.state.round = n;
+        self.save()
+    }
+
+    /// What a run whose own work starts from the commit start is judged against (RunState::base): start itself, or with
+    /// the gate, for a run that is to push, the newest commit of origin's base branch start holds, and for one that is
+    /// not, the commit it was first started at (base_where_started). The commits between the two are judged as part of
+    /// the change, and the human is told of them. Errors: git's or a fetch's; base_where_started's.
+    fn base_of_work_from(&self, start: &str) -> Outcome<String> {
+        if !self.state.quality_gate.is_on() {
+            return Ok(start.to_string());
+        }
+        if !self.state.pull_request {
+            return Ok(self.base_where_started(start)?);
+        }
+        let base = self.merge_base_with_origin(self.state.work_dir(), start)?;
+        if base != start {
+            self.human.log(&format!(
+                "the run starts from commits {REMOTE}'s base branch lacks: they are judged and published with its \
+                 change, and the quality gate reads its settings from {base}, which {REMOTE} has"
+            ));
+        }
+        Ok(base)
+    }
+
+    /// base_of_work_from for a gated run that is not to push: where HEAD was when the run was first started
+    /// (RunState::head_before_turns), or start in a run saved without that. Errors: git's; HEAD no longer holds that
+    /// commit, so that a diff against it would show its changes undone, which says what to do before a resume.
+    fn base_where_started(&self, start: &str) -> Result<String, OrchestratorError> {
+        let Some(base) = self.state.head_before_turns.as_deref().filter(|before| *before != start) else {
+            return Ok(start.to_string());
+        };
+        let work_dir = self.state.work_dir();
+        // HEAD rather than start, which a run past round 0 keeps whatever the human does about the error.
+        if !self.host.is_ancestor(work_dir, base, "HEAD")? {
+            return Err(OrchestratorError(format!(
+                "HEAD in {work_dir} no longer holds {base}, the commit the run was started at, which its change is \
+                 judged from; run `git merge {base}` there, or check out a commit that holds it, and resume"
+            )));
+        }
+        self.human.log(&format!(
+            "commits were made since the run was started: they are judged as part of its change, and the quality gate \
+             reads its settings from {base}, where the run was started"
+        ));
+        Ok(base.to_string())
+    }
+
+    /// Take the base the run is owed (RunState::base_owed), if any, and save it. Where the run's work started from a
+    /// commit that does not hold that base, which HEAD has come to hold since, the base is where its work starts from
+    /// now on: what the base alone changed is not the run's. Errors: base_of_work_from's and git's, which leave it to
+    /// the next resume, with the base as it was; saving fails.
+    fn take_owed_base(&mut self) -> Outcome<()> {
+        if !self.state.base_owed {
+            return Ok(());
+        }
+        if let Some(start) = self.state.work_start() {
+            let base = self.base_of_work_from(start)?;
+            if base != start && !self.host.is_ancestor(self.state.work_dir(), &base, start)? {
+                self.state.start_commit = Some(base.clone());
+            }
+            self.state.base = Some(base);
+        }
+        self.state.base_owed = false;
         self.save()
     }
 
@@ -1297,40 +1469,99 @@ impl<'a> Workflow<'a> {
         self.turn(turn)
     }
 
-    /// Before the first editing step: create the run's branch from the base branch, brought up to origin's, unless
-    /// the checkout is on it already.
-    fn switch_to_branch(&mut self) -> Outcome<()> {
+    /// The commit HEAD is at in the directory dir. Errors: git's; dir has none.
+    fn head_commit(&self, dir: &str) -> Result<String, OrchestratorError> {
+        self.host
+            .git_head(dir)?
+            .ok_or_else(|| OrchestratorError(format!("{dir} is not a git repository with a commit")))
+    }
+
+    /// Before the first editing step: create the run's branch from the base branch, brought up to origin's, unless an
+    /// earlier orchestrator of the run did and the checkout is on it. Returns the commit the branch was made at. A
+    /// worktree this moves to a later base is set up again, as that base asks (set_up_tree); one whose setup fails
+    /// there is on the branch already, and a resume sets it up before any agent.
+    ///
+    /// Errors: there is a branch of that name which the run did not make, or which it did and HEAD is not on; there is
+    /// none, and HEAD is not on the base branch, or in a worktree not detached; there are uncommitted changes; the base
+    /// cannot be brought up to origin's, or is moved off it meanwhile (updated_base); git's; saving fails.
+    fn switch_to_branch(&mut self) -> Outcome<String> {
         let pipeline = Rc::clone(&self.pipeline);
         let spec = self.last_text(pipeline.contract(), 0)?;
         let title = spec_title(&spec).filter(|t| !t.is_empty()).unwrap_or_else(|| self.state.task.clone());
         let branch = branch_name(&title, &self.state.run_id);
-        self.state.branch = Some(branch.clone());
         let (cwd, work_dir) = (self.state.cwd.clone(), self.state.work_dir().to_string());
-        // Already there when an earlier orchestrator stopped between the switch and saving the next phase.
-        let current = self.host.git(&work_dir, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        if current != branch {
-            // Checked again: the human may have touched the tree during the interview.
-            self.require_clean()?;
-            // Again, because the interview can take hours: the branch starts from origin's latest base.
-            let base_branch = self.base_branch()?;
-            if self.state.worktree.is_some() {
-                // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
-                // the project's own base branch is the human's.
-                let upstream = self.fetch(&base_branch)?;
-                self.host.git(&work_dir, &["switch", "-c", &branch, &upstream])?;
-            } else {
-                if current != base_branch {
-                    return Err(Stopped::Failed(OrchestratorError(format!(
-                        "{cwd} is on {current}, not {base_branch}, which the pull request targets; check out \
-                         {base_branch} and resume"
-                    ))));
-                }
-                self.reaching_origin(|| self.host.fast_forward(&cwd, &base_branch))?;
-                self.host.git(&cwd, &["switch", "-c", &branch])?;
+        let current = self.host.checked_out_branch(&work_dir)?;
+        if self.host.branch_commit(&cwd, &branch)?.is_some() {
+            return self.go_on_from_branch(&branch, current.as_deref());
+        }
+        // Checked again: the human may have touched the tree during the interview.
+        self.require_clean()?;
+        // Again, because the interview can take hours: the branch starts from origin's latest base.
+        let base_branch = self.base_branch()?;
+        let start = if self.state.worktree.is_some() {
+            if let Some(current) = current {
+                return Err(Stopped::Failed(OrchestratorError(format!(
+                    "{work_dir} is on {current}, not on the detached HEAD the run made it with; run `git switch \
+                     --detach` there and resume"
+                ))));
             }
+            // From origin's base itself: the worktree's detached HEAD is where it was before the interview, and
+            // the project's own base branch is the human's.
+            let base = self.fetch(&base_branch)?;
+            if !self.host.is_ancestor(&work_dir, &base, "HEAD")? {
+                // The base moved on, so what the tree was set up for may be out of date.
+                self.owe_setup(&base, vec![])?;
+            }
+            base
+        } else {
+            if current.as_ref() != Some(&base_branch) {
+                return Err(Stopped::Failed(OrchestratorError(format!(
+                    "{cwd} is on {}, not {base_branch}, which the pull request targets; check out {base_branch} and \
+                     resume",
+                    current.as_deref().unwrap_or("HEAD")
+                ))));
+            }
+            self.updated_base(&base_branch)?
+        };
+        // Saved before the switch, so that a resume knows the branch for the run's own.
+        (self.state.branch, self.state.start_commit) = (Some(branch.clone()), Some(start.clone()));
+        self.save()?;
+        self.host.git(&work_dir, &["switch", "-c", &branch, &start])?;
+        if self.state.worktree.is_some() {
+            self.set_up_tree()?;
         }
         self.human.log(&format!("building on branch {branch}"));
-        Ok(())
+        Ok(start)
+    }
+
+    /// Go on from branch, the run's branch by its name, which exists already: only if the run made it itself and its
+    /// work dir is on it. current is the branch checked out there, None for a HEAD on no branch. Returns the commit the
+    /// run's work starts from, which is HEAD's in a run saved without its start commit.
+    ///
+    /// Errors: the run did not make the branch, or HEAD is not on it, each saying what to do before a resume; git's.
+    fn go_on_from_branch(&self, branch: &str, current: Option<&str>) -> Outcome<String> {
+        let work_dir = self.state.work_dir();
+        if self.state.branch.as_deref() != Some(branch) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "there is a branch {branch} already, which this run did not make: it makes that branch itself, \
+                 from the latest {}; look at what is on it, switch {work_dir} off it, delete or rename it, and \
+                 resume",
+                self.base_branch()?
+            ))));
+        }
+        // An earlier orchestrator stopped between the switch and saving the next phase.
+        if current != Some(branch) {
+            return Err(Stopped::Failed(OrchestratorError(format!(
+                "{work_dir} is on {}, not {branch}, which this run made for its change; check out {branch} there \
+                 and resume",
+                current.unwrap_or("HEAD")
+            ))));
+        }
+        self.human.log(&format!("building on branch {branch}"));
+        match self.state.start_commit.clone() {
+            Some(start) => Ok(start),
+            None => Ok(self.head_commit(work_dir)?),
+        }
     }
 
     /// Commit the change, merge the latest base into it, push its branch and open a pull request for it. With
@@ -1373,21 +1604,20 @@ impl<'a> Workflow<'a> {
             let leaks = self.state.leaks_path("publish");
             let base = self.state.base.clone();
             let base = base.ok_or_else(|| OrchestratorError("a publish before the run has a base".into()))?;
+            let published = self.published()?;
             // Scanned before the merge too, so that rewriting the run's commits never has to undo a merge.
             self.rewrite_on_leak(&base, |host, base, branch| {
-                host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished, &leaks)
+                host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished(&published), &leaks)
             })?;
-            let cwd = self.state.cwd.clone();
-            let push = |host: &dyn Host, base: &str, branch: &str| host.push_branch(&wd, &cwd, branch, base, &leaks);
             if self.state.opens_pull_request() {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
                 // what conflicts.
                 let base_branch = self.base_branch()?;
                 self.merge_moved_base(&wd, &branch, &base_branch)?;
-                self.rewrite_on_leak(&base, push)?;
+                self.push_branch(&wd, &base, &leaks)?;
                 self.open_pull_request(&branch, &base, &base_branch, &title, &spec, &quality)?;
             } else {
-                self.rewrite_on_leak(&base, push)?;
+                self.push_branch(&wd, &base, &leaks)?;
                 self.state.push_only = Some(PushOnly::Pushed);
                 self.save()?;
                 self.human.log(&format!("pushed {branch}, without a pull request, as --no-pr asked"));
@@ -1495,7 +1725,7 @@ impl<'a> Workflow<'a> {
     /// branch as it was. Errors: origin cannot be reached, after its retries; the merge fails without a conflict; saving fails.
     fn merge_moved_base(&mut self, wd: &str, branch: &str, base_branch: &str) -> Outcome<()> {
         let upstream = self.fetch(base_branch)?;
-        let merge = self.host.merge_upstream(wd, &upstream)?;
+        let merge = self.host.merge_upstream(wd, base_branch, &upstream)?;
         self.state.conflicts = merge.conflicts;
         if merge.merged.is_some() {
             self.state.merged_base = merge.merged;
@@ -1514,7 +1744,7 @@ impl<'a> Workflow<'a> {
     /// as RunState::nothing_to_publish when it does. Errors: the run changed nothing and did not succeed
     /// (RunState::succeeded), so its failure is the Builder's; saving fails.
     fn found_nothing_to_publish(&mut self, branch: &str) -> Outcome<bool> {
-        if !self.tracked_unchanged()? {
+        if !self.view().tracked_unchanged()? {
             return Ok(false);
         }
         if !self.state.succeeded() {
@@ -1555,62 +1785,108 @@ impl<'a> Workflow<'a> {
     }
 
     /// For a run with nothing to publish (RunState::nothing_to_publish): take its work dir off its branch and delete
-    /// the branch, which has no commits of its own, then say so. The project's checkout goes back to the base branch,
-    /// as leave_work_dir has it. A worktree that holds nothing but the engine's files (host::holds_nothing) is
-    /// removed, without force; one that holds a file, if only an ignored one, is kept, detached, since removing it
-    /// would delete what the run wrote there, and so is one git refuses to remove (a locked one, one with a submodule),
-    /// its refusal logged. Each step is safe to take again, for a resume that finds an earlier orchestrator stopped in
-    /// it.
+    /// the branch, unless branch_fate keeps it, as for commits made on it since; it is then still the run's saved one.
+    /// Say what became of both. The project's checkout goes back to the base branch, as leave_work_dir has it. The
+    /// run's own worktree (run_worktree) is removed, without force, when it holds nothing but the engine's files
+    /// (host::holds_nothing); one that holds a file, if only an ignored one, is kept, detached, since removing it would
+    /// delete what the run wrote there, and so is one git refuses to remove (a locked one, one with a submodule), its
+    /// refusal logged. A worktree that is not the run's own is left as it is. Each step is safe to take again, for a
+    /// resume that finds an earlier orchestrator stopped in it.
     fn drop_unpublished_branch(&mut self) -> Outcome<()> {
         let s = &self.state;
         let Some(branch) = s.branch.clone() else { return Ok(()) };
-        let there = self.host.branch_commit(&s.cwd, &branch)?.is_some();
         let mut worktree_fate = String::new();
-        match &s.worktree {
-            None => {
+        match run_worktree(self.host, &s.cwd, s)? {
+            RunWorktree::None => {
                 let base_branch = self.base_branch()?;
                 self.host.git(&s.cwd, &["switch", "--quiet", &base_branch])?;
             }
-            Some(worktree) => {
-                if self.host.is_worktree(&s.cwd, worktree)? {
-                    // None once removed; else why the worktree stays.
-                    let why_kept = if holds_nothing(self.host, worktree)? {
-                        self.host.try_remove_worktree(&s.cwd, worktree)?.map(|refusal| {
-                            format!("worktree {worktree} kept, detached, as git would not remove it: {refusal}")
-                        })
-                    } else {
-                        Some(format!("what the run wrote is in worktree {worktree}"))
-                    };
-                    worktree_fate = match why_kept {
-                        None => format!("; removed worktree {worktree}"),
-                        Some(why) => {
-                            self.host.git(worktree, &["switch", "--quiet", "--detach"])?;
-                            format!("; {why}")
-                        }
-                    };
-                } else {
-                    // Its directory gone, git still counts the branch as checked out there, and refuses to delete it.
-                    self.host.prune_worktrees(&s.cwd)?;
+            // Its directory gone, git still counts the branch as checked out there, and refuses to delete it.
+            RunWorktree::Gone => self.host.prune_worktrees(&s.cwd)?,
+            RunWorktree::Own(worktree) => worktree_fate = format!("; {}", self.leave_own_unpublished(&worktree)?),
+            RunWorktree::Other { path, why } => worktree_fate = format!("; kept worktree {path} ({why})"),
+        }
+        let branch_fate = match branch_fate(self.host, &s.cwd, s, None)? {
+            Some((_, BranchFate::Kept(why))) => format!("branch {branch} kept, {why}"),
+            fate => {
+                if fate.is_some() {
+                    self.host.delete_branch(&s.cwd, &branch)?;
                 }
+                self.state.branch = None;
+                self.save()?;
+                format!("branch {branch} deleted")
             }
-        }
-        if there {
-            self.host.delete_branch(&s.cwd, &branch)?;
-        }
-        self.state.branch = None;
-        self.save()?;
+        };
         self.human.log(&format!(
-            "nothing tracked changed since the base, so there was nothing to publish: no pull request, and branch \
-             {branch} deleted{worktree_fate}"
+            "the run changed nothing git tracks, so there was nothing to publish: no pull request, and \
+             {branch_fate}{worktree_fate}"
         ));
         Ok(())
+    }
+
+    /// Remove the run's own worktree at path or detach it, as drop_unpublished_branch has it, and say which in words
+    /// for its line in the log. Errors: git's, but for a refusal to remove it.
+    fn leave_own_unpublished(&self, path: &str) -> Result<String, OrchestratorError> {
+        let kept = if holds_nothing(self.host, path)? {
+            match self.host.try_remove_worktree(&self.state.cwd, path)? {
+                None => return Ok(format!("removed worktree {path}")),
+                Some(refusal) => format!("worktree {path} kept, detached, as git would not remove it: {refusal}"),
+            }
+        } else {
+            format!("what the run wrote is in worktree {path}")
+        };
+        self.host.git(path, &["switch", "--quiet", "--detach"])?;
+        Ok(kept)
+    }
+
+    /// What origin has now, for a scan of the run's branch and its push (Host::published), asked again through a short
+    /// outage of origin (reaching_origin). Tells the human where more may be scanned than origin lacks
+    /// (Published::not_fetched). Errors: origin still cannot be asked, or its URLs are not the run's; the run
+    /// has no branch, or no URLs of origin's (hold_origin).
+    fn published(&self) -> Result<Published, OrchestratorError> {
+        let s = &self.state;
+        let (Some(branch), Some(origin)) = (&s.branch, &s.origin_urls) else {
+            return Err(OrchestratorError(format!("a push before the run has a branch and {REMOTE}'s URLs")));
+        };
+        let published = self
+            .reaching_origin(|| self.host.published(&s.cwd, &format!("refs/heads/{branch}"), origin))
+            .map_err(|e| OrchestratorError(format!("nothing was pushed: {e}")))?;
+        if let Some(e) = &published.not_fetched {
+            self.human.log(&format!(
+                "scanning more than the push would publish, so a secret found may be on {REMOTE} already: could not \
+                 fetch the branches of {REMOTE}'s that this clone does not follow: {e}"
+            ));
+        }
+        Ok(published)
+    }
+
+    /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
+    /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
+    /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
+    /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
+    /// Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are not the run's.
+    fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
+        let published = self.published()?;
+        self.rewrite_on_leak(base, |host, base, branch| {
+            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, &published)?;
+            if let Err(e) = host.track_origin_branch(wd, branch) {
+                self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
+            }
+            match host.branch_commit(wd, branch) {
+                Ok(Some(local)) if local != pushed => self.human.log(&format!(
+                    "{branch} moved to {local} during the push, which published {pushed}: what it got since is only local"
+                )),
+                Ok(_) => {}
+                Err(e) => self.human.log(&format!("pushed {branch}, but could not read its commit after that: {e}")),
+            }
+            Ok(())
+        })
     }
 
     /// push(host, base, branch), a scan of the run's branch, or its push, of the commits it has beyond base: at
     /// publish the run's base, in a fix round of the watch the head the round started from. A secret found becomes
     /// the error that ends the run, still in its phase: the commit holding the secret is already on the local branch,
-    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume, which for a
-    /// fix round is an amend of its one commit.
+    /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume (after_a_leak).
     fn rewrite_on_leak(
         &self,
         base: &str,
@@ -1623,47 +1899,121 @@ impl<'a> Workflow<'a> {
         match push(self.host, base, branch) {
             Ok(()) => Ok(()),
             Err(PushError::Failed(e)) => Err(e),
-            // A fix round makes one commit on base, for a conflict a merge, which a reset would undo, so that the
-            // resume would merge again onto the staged resolution; amending it keeps the merge.
-            Err(PushError::Leaks(e)) if s.phase == WATCH => Err(OrchestratorError(format!(
-                "{e}\nThat commit is on {branch} in {} and not on {REMOTE}. Remove the secret from the files there, \
-                 amend the fix round's commit with `git commit --amend --all --no-edit`, and resume the run: it stays \
-                 in phase {WATCH} and pushes again.",
-                s.work_dir()
-            ))),
-            Err(PushError::Leaks(e)) => Err(OrchestratorError(format!(
-                "{e}\nThose commits are on {branch} in {} and not on {REMOTE}. Rewrite them without the secret, for \
-                 example with `git reset --soft {base}` there, remove it from the files, and resume the run: it stays \
-                 in phase {} and commits again.",
-                s.work_dir(),
-                s.phase
-            ))),
+            Err(PushError::Leaks(leaks)) => Err(OrchestratorError(self.after_a_leak(&leaks, base, branch))),
         }
     }
 
-    /// Once origin has the change (RunState::published): check the base branch out again, or remove the run's worktree.
+    /// The error of a run whose branch holds leaks: what was found, and what to do before a resume. For a commit above
+    /// base that is a rewrite of the run's own commits, for a fix round an amend of its one. A commit base reaches is
+    /// in none of those, so a rewrite of them leaves it: the run's commits have to go on another one, or it to origin.
+    /// For a fix round it means that the pull request's branch no longer has base, whatever else was found: a resume
+    /// drops such a round (take_up_left_round), so nothing done to its commit gets that pushed. What becomes of branch
+    /// then is end_fix_round's.
+    fn after_a_leak(&self, leaks: &LeaksFound, base: &str, branch: &str) -> String {
+        let (s, wd) = (&self.state, self.state.work_dir());
+        // One that git cannot place is told of as the run's own, as most are, rather than lose what was found.
+        let is_below = |commit: &&str| self.host.is_ancestor(wd, commit, base).unwrap_or(false);
+        let commits: BTreeSet<&str> = leaks.leaks.iter().map(|leak| leak.commit.as_str()).collect();
+        let (below, own): (Vec<&str>, Vec<&str>) = commits.into_iter().partition(is_below);
+        let quoted = shlex_quote(branch);
+        let mut told = leaks.to_string();
+        if s.phase == WATCH && !below.is_empty() {
+            let branch_fate_told = if is_branch_of(branch, &s.run_id) {
+                format!(
+                    "and, once its worktree is removed, moves {branch} back to {base}, without what the round \
+                     committed. To keep that, first give it"
+                )
+            } else {
+                format!(
+                    "and leaves {branch}, which the run did not make, where it is, with what the round committed. A \
+                     later fix round may still move it; to keep what it has, first give that"
+                )
+            };
+            told += &format!(
+                "\nThe fix round started on {base}, whose history has {}, and no branch or tag of {REMOTE}'s that the \
+                 scan knew of has that any more: the pull request's branch was rewritten or deleted since. Revoke the \
+                 secret. Unless the pull request is open at {base} again, resuming the run drops the fix round \
+                 {branch_fate_told} a branch of its own, with `git branch <name> {quoted}` in {wd}.",
+                below.join(", ")
+            );
+            return told;
+        }
+        if !own.is_empty() {
+            // A fix round makes one commit on base, for a conflict a merge, which a reset would undo, so that the
+            // resume would merge again onto the staged resolution; amending it keeps the merge.
+            told += &if s.phase == WATCH {
+                format!(
+                    "\nThat commit is on {branch} in {wd} and not on {REMOTE}. Remove the secret from the files there, \
+                     amend the fix round's commit with `git commit --amend --all --no-edit`, and resume the run: it \
+                     stays in phase {WATCH} and pushes again."
+                )
+            } else {
+                format!(
+                    "\nThose commits are on {branch} in {wd} and not on {REMOTE}. Rewrite them without the secret, for \
+                     example with `git reset --soft {base}` there, remove it from the files, and resume the run: it \
+                     stays in phase {} and commits again.",
+                    s.phase
+                )
+            };
+        }
+        if !below.is_empty() {
+            told += &format!(
+                "\nThe run's own commits are made on top of {}, so rewriting them does not take the secret out of it, \
+                 and no branch or tag of {REMOTE}'s that the scan knew of has it. Revoke the secret. Then either put \
+                 the run's commits on a commit of {REMOTE}'s without it, with `git rebase --onto <commit> {base} \
+                 {quoted}` in {wd}, or push it to a branch of {REMOTE}'s yourself, and resume the run: it stays in \
+                 phase {} and pushes again.",
+                below.join(", "),
+                s.phase
+            );
+        }
+        told
+    }
+
+    /// Once origin has the change (RunState::published): check the base branch out again, or leave the run's worktree
+    /// (leave_worktree).
     ///
-    /// The base branch leaves the checkout where the human had it, so the next run branches from there too. The
-    /// worktree goes without --force, which git refuses for one with untracked or modified files. publish has
-    /// committed them all, so a refusal means someone changed the worktree since; that, like any failure in removing
-    /// it, is only logged. The run's branch stays either way.
+    /// The base branch leaves the checkout where the human had it, so the next run branches from there too. publish has
+    /// committed every change in the worktree, so git refuses to remove it only if someone changed it since. The run's
+    /// branch stays either way.
     fn leave_work_dir(&self) -> Result<(), OrchestratorError> {
         let s = &self.state;
-        let Some(worktree) = &s.worktree else {
+        if s.worktree.is_none() {
             let base_branch = self.base_branch()?;
             return self.host.git(&s.cwd, &["switch", "--quiet", &base_branch]).map(drop);
-        };
-        let removed = self.host.is_worktree(&s.cwd, worktree).and_then(|is| {
-            if is {
-                self.host.remove_worktree(&s.cwd, worktree, false)?;
-                self.human.log(&format!("removed worktree {worktree}"));
-            }
-            Ok(())
-        });
-        if let Err(e) = removed {
-            self.human.log(&format!("could not remove worktree {worktree}: {e}"));
         }
+        self.leave_worktree();
         Ok(())
+    }
+
+    /// Be done with the worktree the run saved, if it is still there: stop a setup job left running in it, and remove
+    /// it if it is the run's own (run_worktree), without force, which git refuses for one with untracked or modified
+    /// files. What became of it is logged; a failure is only logged too, and leaves it there. Whether none stays.
+    fn leave_worktree(&self) -> bool {
+        let s = &self.state;
+        let removed = match run_worktree(self.host, &s.cwd, s) {
+            Ok(RunWorktree::None | RunWorktree::Gone) => return true,
+            Ok(RunWorktree::Other { path, why }) => {
+                self.human.log(&format!("kept worktree {path} ({why})"));
+                if let Err(e) = host_job::stop_left(self.host, &s.setup_dir()) {
+                    self.human.log(&format!("could not stop the setup left running in worktree {path}: {e}"));
+                }
+                return false;
+            }
+            // The setup first: one a dead orchestrator left there would go on writing.
+            Ok(RunWorktree::Own(path)) => host_job::stop_left(self.host, &s.setup_dir())
+                .and_then(|_| self.host.remove_worktree(&s.cwd, &path, false))
+                .map(|()| path),
+            Err(e) => Err(e),
+        };
+        match &removed {
+            Ok(path) => self.human.log(&format!("removed worktree {path}")),
+            Err(e) => {
+                let worktree = s.worktree.as_deref().unwrap_or_default();
+                self.human.log(&format!("could not remove worktree {worktree}: {e}"));
+            }
+        }
+        removed.is_ok()
     }
 
     /// The step's last file of round n, or "" for no step or no file.
@@ -1739,6 +2089,50 @@ impl<'a> Workflow<'a> {
             }
             other => other,
         }
+    }
+
+    /// The job a start gave. Errors: the start's; that the job may run on is logged too, since at a Ctrl-C the run ends
+    /// as interrupted, without the error that says it.
+    fn started<T>(&self, start: Result<T, StartError>) -> Outcome<T> {
+        start.map_err(|e| {
+            if let StartError::MayRunOn { unstopped, .. } = &e {
+                self.human.log(unstopped);
+            }
+            OrchestratorError::from(e).into()
+        })
+    }
+
+    /// What the job named what, running on the host, came to: ask's answer, asked every `every` seconds until it gives
+    /// one, the heartbeat kept meanwhile. None when deadline, a monotonic time, passed first. A wait that ends without
+    /// an answer has the job stopped by stop, whose failure is only logged.
+    ///
+    /// Errors: ask's, at once; saving fails; a takeover or the Ctrl-C.
+    fn await_job<T>(
+        &mut self,
+        what: &str,
+        (every, deadline): (u64, f64),
+        ask: impl Fn(&dyn Host) -> Result<Option<T>, OrchestratorError>,
+        stop: impl Fn(&dyn Host) -> Result<(), OrchestratorError>,
+    ) -> Outcome<Option<T>> {
+        let host = self.host;
+        let waited = loop {
+            match ask(host) {
+                Ok(None) => {}
+                Ok(answer) => return Ok(answer),
+                Err(e) => break Err(e.into()),
+            }
+            if self.clocks.monotonic() >= deadline {
+                break Ok(None);
+            }
+            if let Err(stop) = self.heartbeat().and_then(|()| self.pause(every)) {
+                break Err(stop);
+            }
+        };
+        // Run as a finally block, so that a Ctrl-C still pending lets the stop start.
+        if let Err(e) = self.interrupt.finally(|| stop(host)) {
+            self.human.log(&format!("could not stop {what}: {e}"));
+        }
+        waited
     }
 
     /// Sleep that many seconds, unless the human has asked the run to stop, before or meanwhile.

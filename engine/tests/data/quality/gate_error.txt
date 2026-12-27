@@ -2,6 +2,8 @@ GATE: ERROR
 
 `gate` judged the working tree at `<head>` against the base `<base>`.
 
+The gate skipped `flaky-tests`, `surviving-mutants`, `passes-at-base` and `misses-change`: the gate had already failed when their turn came, and what they find fails nothing. They run once nothing before them fails it.
+
 ## Failed conditions
 
 - 1 findings on lines the change added; each is listed below.
@@ -9,7 +11,7 @@ GATE: ERROR
 - 1 tests fail; each is listed below.
 - Coverage of new code is 50.0%; the gate wants at least 80% once a change has 20 or more new lines to cover.
 
-## Issues on changed lines
+## Issues
 
 1. `f.py:4` error ruff B023: Function definition does not bind loop variable `x`
 2. `tests/test_f.py:4` error test-integrity skip: `pytest.mark.skip` added: it skips a test or expects it to fail.
@@ -21,6 +23,7 @@ GATE: ERROR
 These do not fail the gate. Fix each, or say in your report why it should stand.
 
 3. `tests/test_f.py:5` warning test-integrity removed-test: `test_two` is gone; this was line 5 at the base.
+4. `tests/test_f.py:5` warning never-ran skipped: No JUnit report lists `test_one`, which the skip on line 4 turns off, so it judged nothing.
 
 ## Failing tests
 

@@ -619,12 +619,16 @@ impl World {
             .collect();
         // The harnesses' CLIs, which doctor looks for on PATH and reads the help of, and herdr would start: nothing
         // else runs them here. `<kind> --help` and `<kind> <subcommand> --help` print the help recorded for the
-        // engine's unit tests, engine/tests/data/help/<kind>.txt and <kind>-<subcommand>.txt.
+        // engine's unit tests, engine/tests/data/help/<kind>.txt and <kind>-<subcommand>.txt. `codex app-server`, which
+        // doctor asks about herdr's hook, lists that hook as trusted, and ends when its input does, as codex's does.
         let helps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/data/help");
         let helps = shlex_quote(&helps.to_string_lossy());
+        let hooks = r#"{"id":"octoflow-hooks","result":{"data":[{"hooks":[{"command":"bash herdr-agent-state.sh session","trustStatus":"trusted"}]}]}}"#;
         shims.extend(HARNESS_NAMES.iter().map(|kind| {
             let body = format!(
                 "case \"$1\" in --help) exec cat {helps}/{kind}.txt;; esac\n\
+                 if [ \"$1\" = app-server ]; then\n\
+                 while read -r asked; do case $asked in *hooks/list*) echo '{hooks}';; esac; done\nfi\n\
                  [ \"$2\" = --help ] && exec cat {helps}/{kind}-\"$1\".txt\nexit 0"
             );
             ((*kind).to_string(), body)

@@ -4,6 +4,7 @@
 //! fixture is the connection. A case that needs the workspace's close to fail, or the state saved meanwhile, scripts
 //! the FakeHerdr: its close_error and its before_call.
 
+use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -18,9 +19,11 @@ use crate::herdr::{HerdrError, HerdrServer};
 use crate::host::fake::BASE_COMMIT;
 use crate::host::tests::Repo;
 use crate::host::{Host, GIT_STATUS_ARGS};
+use crate::host_job::tests::{alive, until_written, WITH_A_CHILD};
 use crate::json::object;
 use crate::json::Object;
 use crate::state::format_problem;
+use crate::state::refs_prefix;
 use crate::state::RunState;
 use crate::test_support::resumable;
 use crate::workflow::fixture::saved_run;
@@ -115,6 +118,7 @@ impl Close {
     fn changing_git_calls(&self) -> Vec<Vec<String>> {
         let reads = |args: &&Vec<String>| {
             args.as_slice() == GIT_STATUS_ARGS
+                || matches!(args.get(..2), Some([a, b]) if a == "worktree" && b == "list")
                 || matches!(args.first().map(String::as_str), Some("rev-parse" | "rev-list"))
         };
         self.cli.f.host.state().git_calls.iter().filter(|args| !reads(args)).cloned().collect()
@@ -349,7 +353,7 @@ fn a_clean_worktree_lists_nothing_to_discard() {
 
 #[test]
 fn branch_with_commits_beyond_base_is_kept() {
-    for (n, why) in [(1, "1 commit beyond base"), (3, "3 commits beyond base")] {
+    for (n, why) in [(1, "1 commit beyond the run's start"), (3, "3 commits beyond the run's start")] {
         let c = Close::new();
         c.add(0, true, &[]);
         c.cli.f.host.state().ahead.insert(CLOSE_BRANCH.into(), n);
@@ -459,6 +463,38 @@ fn a_worktree_already_gone_still_has_its_branch_deleted() {
     c.cli.f.host.state().branches = IndexMap::new();
     c.close(&[]);
     c.assert_closed("workspace closed; worktree already gone");
+}
+
+#[test]
+fn close_of_one_run_and_its_dry_run_name_a_worktree_kept_as_not_its_own() {
+    let c = Close::new();
+    c.add(0, true, &[("worktree", Value::from("/elsewhere/mine"))]);
+    {
+        // The run's branch is still checked out in its own worktree, which its state no longer names.
+        let mut h = c.cli.f.host.state();
+        h.worktrees.insert("/elsewhere/mine".into(), "mine".into());
+        h.changed.insert("/elsewhere/mine/b.py".into());
+    }
+    let before = c.project();
+    let kept = format!("/elsewhere/mine (not the run's own, which goes at {WORKTREES_DIR}/a1b2c3)");
+    let held = format!("checked out in {}", worktree());
+
+    let (status, out) = c.close(&["a1b2c3", "--dry-run"]);
+
+    let steps = format!("close workspace w1; keep worktree {kept}; keep branch {CLOSE_BRANCH}: {held}");
+    assert_eq!((status, out), (0, format!("would close run {CLOSE_ID}: {steps}\n")));
+    assert_eq!(c.project(), before);
+
+    let (status, out) = c.close(&[]);
+
+    let done = format!("workspace closed; worktree kept: {kept}; branch kept: {held}");
+    let said = format!(
+        "closed workspace w1\nkept worktree {kept}\nkept branch {CLOSE_BRANCH}: {held}\nclosed run {CLOSE_ID}: {done}\n"
+    );
+    assert_eq!((status, out), (0, said));
+    assert_eq!(c.cli.f.host.state().worktrees.len(), 2);
+    assert_eq!(c.cli.f.host.state().changed.len(), 2);
+    c.assert_closed(&done);
 }
 
 #[test]
@@ -822,6 +858,12 @@ fn close_on_real_git() {
     let path = format!("{}/state.json", state.dir());
     repo.host.write(&path, &state.to_text(), false).unwrap();
     crate::host::tests::set_mtime(&path, 1_000_000_000);
+    // The setup command its killed orchestrator left running there.
+    let child = format!("{}/child", repo.outside);
+    let dir = crate::host_job::next_dir(&repo.host, &state.setup_dir()).unwrap();
+    crate::host_job::HostJob::start(&repo.host, &crate::interrupt::Interrupt::new(), &dir, WITH_A_CHILD, &[&child])
+        .unwrap();
+    until_written(&child);
     let other = "refs/orchestrator/d4e5f6/locked/tests";
     for git_ref in [state.lock_ref("tests").as_str(), other] {
         repo.git(&["update-ref", git_ref, state.base.as_deref().unwrap()]);
@@ -834,6 +876,7 @@ fn close_on_real_git() {
         })
         .unwrap();
     assert_eq!(closed, "workspace already gone; worktree deleted; branch deleted; refs deleted");
+    assert!(!alive(&crate::host::tests::read(&child)));
     assert_eq!(repo.git(&["for-each-ref", "--format=%(refname)", "refs/orchestrator/"]), format!("{other}\n"));
     let out = cli.take_out();
     assert!(out.contains(&format!("discarding in {wt}:\n     M app.py\n    ?? new.py\n")), "{out}");
@@ -844,6 +887,355 @@ fn close_on_real_git() {
     assert_eq!(saved.get("closed"), Some(&Value::from(closed.as_str())));
     assert_eq!(repo.host.mtime(&path).unwrap(), 1_000_000_000);
     assert!(cli.f.herdr.state().calls.is_empty());
+}
+
+/// A project on real git for the failed run CLOSE_ID, which save_run saves, its branch CLOSE_BRANCH at its base.
+struct RealProject {
+    repo: Repo,
+}
+
+impl RealProject {
+    fn new() -> RealProject {
+        let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+        repo.git(&["branch", CLOSE_BRANCH]);
+        RealProject { repo }
+    }
+
+    /// A worktree of the project at path, on branch, with new.py uncommitted in it.
+    fn add_worktree(&self, path: &str, branch: &str) {
+        self.repo.git(&["worktree", "add", "--quiet", path, branch]);
+        crate::host::tests::put(&format!("{path}/new.py"), "new\n");
+    }
+
+    /// Save the run as started in the project under the spelling cwd, with worktree as its own.
+    fn save_run(&self, cwd: &str, worktree: &str) {
+        self.save_run_as(CLOSE_ID, CLOSE_BRANCH, cwd, worktree);
+    }
+
+    /// save_run for the run run_id, whose saved branch is branch.
+    fn save_run_as(&self, run_id: &str, branch: &str, cwd: &str, worktree: &str) {
+        let mut state = RunState::new(run_id, "x", cwd);
+        (state.phase, state.round, state.error) = ("build".into(), 1, Some("interrupted".into()));
+        (state.base, state.branch) = (Some(self.repo.base().to_string()), Some(branch.into()));
+        state.worktree = Some(worktree.to_string());
+        self.repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+    }
+
+    /// The outcome of the run in a sweep of the project given as cwd, and what the sweep printed.
+    fn sweep(&self, cwd: &str, sweep: Sweep<RunClosed>) -> (Outcome, String) {
+        let mut cli = Cli::new();
+        cli.f.pid_alive = Box::new(|_| false);
+        let mut runs = cli
+            .with(|world| close_all(&Sweeper { host: &self.repo.host, ..Sweeper::of(world) }, world.places, cwd, sweep))
+            .unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        (runs.remove(0).outcome, cli.take_out())
+    }
+
+    fn has_branch(&self) -> bool {
+        self.repo.host.branch_commit(&self.repo.path, CLOSE_BRANCH).unwrap().is_some()
+    }
+
+    /// Close the run run_id, or preview it when dry_run says so: what it came to, and what was printed.
+    fn close(&self, run_id: &str, dry_run: bool) -> (String, String) {
+        let mut cli = Cli::new();
+        cli.f.pid_alive = Box::new(|_| false);
+        let done = cli
+            .with(|world| {
+                let sweeper = Sweeper { host: &self.repo.host, ..Sweeper::of(world) };
+                close_run(&sweeper, world.places, &self.repo.path, run_id, dry_run)
+            })
+            .unwrap();
+        (done, cli.take_out())
+    }
+
+    /// The names of the refs that the project's runs keep.
+    fn refs(&self) -> Vec<String> {
+        let listed = self.repo.git(&["for-each-ref", "--format=%(refname)", "refs/orchestrator/"]);
+        listed.lines().map(str::to_string).collect()
+    }
+}
+
+#[test]
+fn a_worktree_that_is_not_the_run_s_own_is_kept_with_its_changes_and_the_run_closed() {
+    // One made by hand and another run's, each on a branch of its own and on the closed run's.
+    for by_hand in [true, false] {
+        for holds_the_run_s_branch in [false, true] {
+            let p = RealProject::new();
+            let cwd = p.repo.path.as_str();
+            let tree =
+                if by_hand { format!("{}/mine", p.repo.outside) } else { format!("{cwd}/{WORKTREES_DIR}/d4e5f6") };
+            p.repo.git(&["branch", "other"]);
+            p.add_worktree(&tree, if holds_the_run_s_branch { CLOSE_BRANCH } else { "other" });
+            p.save_run(cwd, &tree);
+            let why = format!("{tree} (not the run's own, which goes at {WORKTREES_DIR}/a1b2c3)");
+            let (would, did) = if holds_the_run_s_branch {
+                let held = format!("checked out in {tree}");
+                (format!("keep branch {CLOSE_BRANCH}: {held}"), format!("branch kept: {held}"))
+            } else {
+                (format!("delete branch {CLOSE_BRANCH}"), "branch deleted".to_string())
+            };
+
+            let (preview, out) = p.sweep(cwd, Sweep::DryRun);
+
+            assert_eq!(preview, Outcome::Closed { done: format!("keep worktree {why}; {would}"), discarded: vec![] });
+            assert!(!out.contains("discard"), "{out}");
+
+            let (closed, out) = p.sweep(cwd, Sweep::Every);
+
+            let done = format!("workspace already gone; worktree kept: {why}; {did}");
+            assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+            assert!(out.contains(&format!("kept worktree {why}\n")), "{out}");
+            assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+            assert!(p.repo.host.is_worktree(cwd, &tree).unwrap());
+            assert_eq!(p.has_branch(), holds_the_run_s_branch);
+        }
+    }
+}
+
+#[test]
+fn a_link_where_the_run_s_worktree_goes_does_not_make_the_worktree_it_leads_to_the_run_s() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let (tree, own) = (format!("{}/mine", p.repo.outside), format!("{cwd}/{WORKTREES_DIR}/a1b2c3"));
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    std::fs::create_dir_all(format!("{cwd}/{WORKTREES_DIR}")).unwrap();
+    std::os::unix::fs::symlink(&tree, &own).unwrap();
+    p.save_run(cwd, &own);
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    assert!(matches!(&closed, Outcome::Closed { discarded, .. } if discarded.is_empty()), "{closed:?}");
+    assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+}
+
+#[test]
+fn a_linked_worktrees_directory_does_not_make_the_worktrees_it_leads_to_the_run_s() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{}/trees/a1b2c3", p.repo.outside);
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    std::os::unix::fs::symlink(format!("{}/trees", p.repo.outside), format!("{cwd}/{WORKTREES_DIR}")).unwrap();
+    p.save_run(cwd, &format!("{cwd}/{WORKTREES_DIR}/a1b2c3"));
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let why = format!("{WORKTREES_DIR}/a1b2c3 leads there through a symbolic link, so it may not be the run's own");
+    let done = format!("workspace already gone; worktree kept: {tree} ({why}); branch kept: checked out in {tree}");
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+    assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+}
+
+#[test]
+fn a_branch_another_worktree_has_too_is_kept_when_the_run_s_own_goes() {
+    // Listed by git before the run's own, and after it.
+    for other in ["000000", "zzzzzz"] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let [own, other] = ["a1b2c3", other].map(|name| format!("{cwd}/{WORKTREES_DIR}/{name}"));
+        p.add_worktree(&own, CLOSE_BRANCH);
+        p.repo.git(&["worktree", "add", "--quiet", "--force", &other, CLOSE_BRANCH]);
+        p.save_run(cwd, &own);
+        let held = format!("checked out in {other}");
+
+        let (preview, _) = p.sweep(cwd, Sweep::DryRun);
+        let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+        let discarded = vec!["?? new.py".to_string()];
+        let would = format!("delete worktree {own}; keep branch {CLOSE_BRANCH}: {held}");
+        assert_eq!(preview, Outcome::Closed { done: would, discarded: discarded.clone() });
+        let done = format!("workspace already gone; worktree deleted; branch kept: {held}");
+        assert_eq!(closed, Outcome::Closed { done, discarded });
+        assert!(!std::path::Path::new(&own).exists());
+        assert!(p.has_branch());
+    }
+}
+
+#[test]
+fn a_run_whose_saved_worktree_leads_through_a_dangling_link_is_closed() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let link = format!("{}/link", p.repo.outside);
+    std::os::unix::fs::symlink(format!("{}/moved-away", p.repo.outside), &link).unwrap();
+    p.save_run(cwd, &format!("{link}/{WORKTREES_DIR}/a1b2c3"));
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let done = "workspace already gone; worktree already gone; branch deleted".to_string();
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+    assert!(!p.has_branch());
+}
+
+#[test]
+fn a_run_whose_worktree_s_directory_was_deleted_is_closed_with_the_branch_git_holds_for_it_kept() {
+    // The worktree itself, and the directory that .octoflow-ai/worktrees leads to.
+    for linked in [false, true] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let trees = format!("{cwd}/{WORKTREES_DIR}");
+        let real = if linked { format!("{}/trees", p.repo.outside) } else { trees.clone() };
+        std::fs::create_dir_all(&real).unwrap();
+        if linked {
+            std::os::unix::fs::symlink(&real, &trees).unwrap();
+        }
+        p.add_worktree(&format!("{real}/a1b2c3"), CLOSE_BRANCH);
+        p.save_run(cwd, &format!("{trees}/a1b2c3"));
+        std::fs::remove_dir_all(&real).unwrap();
+
+        let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+        let kept = format!("branch kept: git has it checked out in {real}/a1b2c3, which is gone");
+        let done = format!("workspace already gone; worktree already gone; {kept}");
+        assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+        assert!(p.has_branch());
+    }
+}
+
+#[test]
+fn a_run_whose_own_place_cannot_be_entered_is_closed_with_the_worktree_it_names_kept() {
+    // .octoflow-ai/worktrees, and the run's own directory in it.
+    for closed_dir in [WORKTREES_DIR.to_string(), format!("{WORKTREES_DIR}/a1b2c3")] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let mine = format!("{}/mine", p.repo.outside);
+        p.add_worktree(&mine, CLOSE_BRANCH);
+        p.save_run(cwd, &mine);
+        std::fs::create_dir_all(format!("{cwd}/{WORKTREES_DIR}/a1b2c3")).unwrap();
+        let closed_dir = format!("{cwd}/{closed_dir}");
+        let set_mode = |mode| std::fs::set_permissions(&closed_dir, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        set_mode(0o000);
+        let (closed, _) = p.sweep(cwd, Sweep::Every);
+        // So that the project can be deleted.
+        set_mode(0o755);
+
+        let why = format!("not the run's own, which goes at {WORKTREES_DIR}/a1b2c3");
+        let done = format!("workspace already gone; worktree kept: {mine} ({why}); branch kept: checked out in {mine}");
+        assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+        assert_eq!(crate::host::tests::read(&format!("{mine}/new.py")), "new\n");
+    }
+}
+
+#[test]
+fn a_worktree_where_two_runs_of_one_key_would_each_have_theirs_is_kept() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.save_run(cwd, &tree);
+    let other = RunState::new("20261111-111111-a1b2c3", "x", cwd);
+    // Without a state.json, so that the sweep has one run.
+    std::fs::create_dir_all(other.dir()).unwrap();
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let kept = format!("{tree} (run {} has the same key, so it may be that run's)", other.run_id);
+    let done = format!("workspace already gone; worktree kept: {kept}; branch kept: checked out in {tree}");
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+    assert_eq!(crate::host::tests::read(&format!("{tree}/new.py")), "new\n");
+}
+
+#[test]
+fn a_branch_a_kept_worktree_bisects_is_kept_and_the_run_closed() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{}/mine", p.repo.outside);
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.repo.host.git(&tree, &["bisect", "start"]).unwrap();
+    p.repo.host.git(&tree, &["switch", "--quiet", "--detach", "--ignore-other-worktrees"]).unwrap();
+    p.save_run(cwd, &tree);
+    let held = format!("checked out in {tree}");
+
+    let (preview, _) = p.sweep(cwd, Sweep::DryRun);
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let ends = |outcome: &Outcome, end: &str| matches!(outcome, Outcome::Closed { done, .. } if done.ends_with(end));
+    assert!(ends(&preview, &format!("keep branch {CLOSE_BRANCH}: {held}")), "{preview:?}");
+    assert!(ends(&closed, &format!("branch kept: {held}")), "{closed:?}");
+    assert!(p.has_branch());
+}
+
+#[test]
+fn a_run_s_own_worktree_goes_after_the_project_moved_and_left_a_link() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.save_run(cwd, &tree);
+    let moved = format!("{}/moved", p.repo.outside);
+    std::fs::rename(cwd, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, cwd).unwrap();
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let done = "workspace already gone; worktree deleted; branch deleted".to_string();
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec!["?? new.py".to_string()] });
+    assert!(!std::path::Path::new(&tree).exists());
+    assert!(!p.has_branch());
+}
+
+#[test]
+fn the_branch_of_a_run_whose_worktree_is_gone_is_kept_while_another_worktree_has_it() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let tree = format!("{}/mine", p.repo.outside);
+    p.add_worktree(&tree, CLOSE_BRANCH);
+    p.save_run(cwd, &format!("{cwd}/{WORKTREES_DIR}/a1b2c3"));
+
+    let (closed, _) = p.sweep(cwd, Sweep::Every);
+
+    let done = format!("workspace already gone; worktree already gone; branch kept: checked out in {tree}");
+    assert_eq!(closed, Outcome::Closed { done, discarded: vec![] });
+}
+
+#[test]
+fn a_run_s_own_worktree_goes_under_either_spelling_of_the_project_s_path() {
+    // The path the run was started with, and the one close is given.
+    for (started_by_link, closed_by_link) in [(true, true), (true, false), (false, true)] {
+        let p = RealProject::new();
+        let link = format!("{}/link", p.repo.outside);
+        std::os::unix::fs::symlink(&p.repo.path, &link).unwrap();
+        let spelled = |by_link: bool| if by_link { link.as_str() } else { p.repo.path.as_str() };
+        let tree = format!("{}/{WORKTREES_DIR}/a1b2c3", spelled(started_by_link));
+        p.add_worktree(&tree, CLOSE_BRANCH);
+        p.save_run(spelled(started_by_link), &tree);
+
+        let (closed, _) = p.sweep(spelled(closed_by_link), Sweep::Every);
+
+        let done = "workspace already gone; worktree deleted; branch deleted".to_string();
+        assert_eq!(closed, Outcome::Closed { done, discarded: vec!["?? new.py".to_string()] });
+        assert!(!std::path::Path::new(&tree).exists());
+        assert!(!p.has_branch());
+    }
+}
+
+#[test]
+fn on_real_git_a_branch_at_the_commit_the_runs_work_started_from_has_none_of_its_own() {
+    // The base is a commit further back: the checkout held one origin's base branch lacked.
+    let repo = Repo::new(&[("app.py", "one\n"), (".octoflow-ai/.gitignore", "*\n")]);
+    let start = repo.commit(&[("app.py", "unpushed\n")], "unpushed");
+    let mut state = RunState::new(CLOSE_ID, "x", &repo.path);
+    (state.phase, state.round, state.error) = ("build".into(), 1, Some("interrupted".into()));
+    (state.base, state.start_commit) = (repo.base.clone(), Some(start.clone()));
+    state.branch = Some(CLOSE_BRANCH.into());
+    repo.git(&["branch", "--quiet", CLOSE_BRANCH]);
+    let mut cli = Cli::new();
+    cli.f.pid_alive = Box::new(|_| false);
+    let close = |state: &RunState| {
+        repo.host.write(&format!("{}/state.json", state.dir()), &state.to_text(), false).unwrap();
+        cli.with(|world| {
+            close_run(&Sweeper { host: &repo.host, ..Sweeper::of(world) }, world.places, &repo.path, "a1b2c3", false)
+        })
+        .unwrap()
+    };
+
+    // An in-place run's branch is the human's to sort out, whatever is on it.
+    assert_eq!(close(&state), "workspace already gone");
+    assert_eq!(repo.host.branch_commit(&repo.path, CLOSE_BRANCH).unwrap(), Some(start));
+
+    state.worktree = Some(format!("{}/{WORKTREES_DIR}/a1b2c3", repo.path));
+    assert_eq!(close(&state), "workspace already gone; worktree already gone; branch deleted");
+    assert_eq!(repo.host.branch_commit(&repo.path, CLOSE_BRANCH).unwrap(), None);
 }
 
 // -- close --all ----------------------------------------------------------------------------------------------------
@@ -1277,4 +1669,121 @@ fn a_previewed_run_without_its_outcome_reads_as_closed() {
     ] {
         assert!(serde_json::from_str::<RunClosed>(wire).is_err(), "{wire}");
     }
+}
+
+#[test]
+fn a_saved_branch_the_run_did_not_make_is_kept_and_close_says_why() {
+    // At the run's base, checked out nowhere: one of the human's, and another run's.
+    for branch in ["mine", "orchestrator/x-d4e5f6"] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let tree = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+        p.repo.git(&["branch", branch]);
+        p.add_worktree(&tree, CLOSE_BRANCH);
+        p.save_run_as(CLOSE_ID, branch, cwd, &tree);
+        let why = "not one the run made, whose name ends with the run's key, a1b2c3";
+
+        let (preview, _) = p.sweep(cwd, Sweep::DryRun);
+        let (closed, out) = p.sweep(cwd, Sweep::Every);
+
+        let discarded = vec!["?? new.py".to_string()];
+        let would = format!("delete worktree {tree}; keep branch {branch}: {why}");
+        assert_eq!(preview, Outcome::Closed { done: would, discarded: discarded.clone() });
+        let done = format!("workspace already gone; worktree deleted; branch kept: {why}");
+        assert_eq!(closed, Outcome::Closed { done, discarded });
+        assert!(out.contains(&format!("kept branch {branch}: {why}\n")), "{out}");
+        assert_eq!(p.repo.host.branch_commit(cwd, branch).unwrap().as_deref(), Some(p.repo.base()));
+    }
+}
+
+#[test]
+fn a_run_with_refs_of_its_own_loses_them_at_its_close_and_leaves_those_of_another_run_of_its_key() {
+    // The other run named its refs by its id too, or by the key, as an earlier release had it.
+    for refs_by_id in [true, false] {
+        let p = RealProject::new();
+        let cwd = p.repo.path.as_str();
+        let gone = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+        let ids = [(CLOSE_ID, true), ("20261111-111111-a1b2c3", refs_by_id)];
+        let [own, others] = ids.map(|(run_id, refs_by_id)| {
+            p.save_run_as(run_id, CLOSE_BRANCH, cwd, &gone);
+            let mut state = RunState::new(run_id, "x", cwd);
+            state.refs_by_id = refs_by_id;
+            let path = format!("{}/state.json", state.dir());
+            let mut saved = RunState::from_text(&crate::host::tests::read(&path)).unwrap();
+            saved.refs_by_id = refs_by_id;
+            crate::host::tests::put(&path, &saved.to_text());
+            let refs = [state.lock_ref("tests"), state.round_ref(1)];
+            refs.iter().for_each(|r| drop(p.repo.git(&["update-ref", r, p.repo.base()])));
+            refs
+        });
+
+        let (closed, _) = p.close(CLOSE_ID, false);
+
+        assert!(closed.ends_with("refs deleted"), "{closed}");
+        assert_eq!(p.refs(), others, "{own:?}");
+    }
+}
+
+#[test]
+fn the_refs_two_runs_of_one_key_share_go_with_the_last_of_them_to_be_closed() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let other = "20261111-111111-a1b2c3";
+    let gone = format!("{cwd}/{WORKTREES_DIR}/a1b2c3");
+    p.save_run(cwd, &gone);
+    p.save_run_as(other, "orchestrator/y-a1b2c3", cwd, &gone);
+    p.repo.git(&["branch", "orchestrator/y-a1b2c3"]);
+    let shared = RunState::new(CLOSE_ID, "x", cwd).lock_ref("tests");
+    assert_eq!(shared, RunState::new(other, "x", cwd).lock_ref("tests"));
+    p.repo.git(&["update-ref", &shared, p.repo.base()]);
+    let prefix = refs_prefix(CLOSE_ID);
+    let why = format!("run {other}, which is not closed, has the same key");
+
+    let (preview, _) = p.close(CLOSE_ID, true);
+    let (closed, out) = p.close(CLOSE_ID, false);
+
+    // The branch's name does not tell whose it is either, so it stays, whichever run is closed.
+    let branch = format!("keep branch {CLOSE_BRANCH}: run {other} has the same key, so it may be that run's");
+    assert!(preview.contains(&branch), "{preview}");
+    assert!(preview.ends_with(&format!("keep the refs under {prefix}: {why}")), "{preview}");
+    assert!(closed.ends_with(&format!("refs kept: {why}")), "{closed}");
+    assert!(out.contains(&format!("kept the refs under {prefix}: {why}\n")), "{out}");
+    assert_eq!(p.refs(), [shared]);
+
+    let (closed, _) = p.close(other, false);
+
+    assert!(closed.ends_with("refs deleted"), "{closed}");
+    assert!(p.refs().is_empty());
+    assert!(p.has_branch());
+}
+
+#[test]
+fn a_sweep_closes_both_runs_of_one_key_as_its_preview_says() {
+    let p = RealProject::new();
+    let cwd = p.repo.path.as_str();
+    let (other, gone) = ("20261111-111111-a1b2c3", format!("{cwd}/{WORKTREES_DIR}/a1b2c3"));
+    p.save_run(cwd, &gone);
+    p.save_run_as(other, "orchestrator/y-a1b2c3", cwd, &gone);
+    p.repo.git(&["update-ref", &RunState::new(CLOSE_ID, "x", cwd).lock_ref("tests"), p.repo.base()]);
+    let mut cli = Cli::new();
+    cli.f.pid_alive = Box::new(|_| false);
+    let sweep = |sweep| {
+        cli.with(|world| close_all(&Sweeper { host: &p.repo.host, ..Sweeper::of(world) }, world.places, cwd, sweep))
+            .unwrap()
+    };
+    let ends = |runs: &[RunClosed], ends: [&str; 2]| {
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        for (run, end) in runs.iter().zip(ends) {
+            assert!(matches!(&run.outcome, Outcome::Closed { done, .. } if done.ends_with(end)), "{run:?}");
+        }
+    };
+    let why = format!("run {other}, which is not closed, has the same key");
+    let prefix = refs_prefix(CLOSE_ID);
+
+    let preview = sweep(Sweep::DryRun);
+    ends(&preview, [&format!("keep the refs under {prefix}: {why}"), &format!("delete the refs under {prefix}")]);
+    assert_eq!(p.refs().len(), 1);
+
+    ends(&sweep(Sweep::Given(&preview)), [&format!("refs kept: {why}"), "refs deleted"]);
+    assert!(p.refs().is_empty());
 }

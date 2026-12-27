@@ -231,6 +231,10 @@ fn answering_reviews_and_a_review_rounds_fields_are_saved_only_when_set() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        made_before: Some(BTreeSet::new()),
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix.clone()];
@@ -308,6 +312,32 @@ fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none()
 }
 
 #[test]
+fn a_run_names_its_refs_by_its_key_unless_its_state_says_by_its_id() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!["refs_by_id", "tree_by_hand", "brought_over"].iter().any(|field| text.contains(field)), "{text}");
+    // As a state an earlier release saved reads.
+    let read = RunState::from_text(&text).unwrap();
+    assert_eq!((read.refs_by_id, read.round_ref(2).as_str()), (false, "refs/orchestrator/a1b2c3/round/2"));
+
+    (state.refs_by_id, state.tree_by_hand, state.brought_over) = (true, true, vec!["a.txt".into()]);
+    let read = RunState::from_text(&state.to_text()).unwrap();
+    assert_eq!(read, state);
+    assert_eq!(read.lock_ref("tests"), "refs/orchestrator/20260929-120000-a1b2c3/locked/tests");
+    assert_eq!(read.round_ref(2), "refs/orchestrator/20260929-120000-a1b2c3/round/2");
+}
+
+#[test]
+fn a_setup_owed_is_saved_only_when_set_and_a_state_without_it_owes_none() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("setup_owed"), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap().setup_owed, None);
+    state.setup_owed = Some("a".repeat(40));
+    assert_eq!(RunState::from_text(&state.to_text()).unwrap(), state);
+}
+
+#[test]
 fn a_review_round_is_worded_by_its_threads() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     state.watch = Some(WatchStage::Fixing);
@@ -321,6 +351,10 @@ fn a_review_round_is_worded_by_its_threads() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        made_before: Some(BTreeSet::new()),
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(&["a", "b", "c"])];
@@ -362,6 +396,10 @@ fn a_fix_round_is_worded_with_its_cause_and_number_past_a_lowered_limit_too() {
         asked: BTreeMap::new(),
         reply_failures: 0,
         questions: BTreeSet::new(),
+        left_out: None,
+        made_before: Some(BTreeSet::new()),
+        known_off_branch: BTreeSet::new(),
+        went_without: BTreeSet::new(),
         unknown: Object::new(),
     };
     state.watch_fixes = vec![fix(FixCause::Conflict(vec![])), fix(FixCause::Checks(vec!["build".into()]))];
@@ -581,33 +619,40 @@ fn a_roles_harness_is_its_agents_then_its_next_agents_then_the_default() {
     }
 }
 
-/// base and merged_base go to git as revisions, ahead of any `--`, where text such as `--output=<path>` is an option.
+/// Each goes to git as a revision, ahead of any `--`, where text such as `--output=<path>` is an option.
 #[test]
-fn a_base_or_merged_base_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
+fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
     let upper = "A".repeat(40);
-    for field in ["base", "merged_base"] {
+    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
         for text in ["--output=/p/written", "abc123", "main", "HEAD", "", upper.as_str()] {
             let saved = saved_object(&[(field, Some(&Value::from(text).to_string()))]);
             let run = read_saved(0, &saved);
             let problem = format!("run state r1 is invalid: {field}: {text:?} is not a full commit id");
             assert_eq!(run.problem(), Some(problem.as_str()));
             assert_eq!(run.state().unwrap_err().0, problem);
-            assert_eq!((&run.shown().base, &run.shown().merged_base), (&None, &None), "{field} {text:?}");
+            let shown = run.shown();
+            let commits =
+                [&shown.base, &shown.start_commit, &shown.head_before_turns, &shown.merged_base, &shown.setup_owed];
+            assert_eq!(commits, [&None; 5], "{field} {text:?}");
         }
     }
 }
 
 #[test]
-fn a_base_that_is_null_missing_or_a_full_commit_id_reads() {
+fn a_saved_commit_that_is_null_missing_or_a_full_commit_id_reads() {
     let (sha1, sha256) = ("a1".repeat(20), "b2".repeat(32));
-    for field in ["base", "merged_base"] {
+    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
         for id in [&sha1, &sha256] {
             let state = RunState::from_text(&saved_with(&[(field, Some(&format!("{id:?}")))])).unwrap();
-            assert_eq!(state.base.or(state.merged_base).as_ref(), Some(id), "{field}");
+            let read = state.base.or(state.start_commit).or(state.head_before_turns);
+            let read = read.or(state.merged_base).or(state.setup_owed);
+            assert_eq!(read.as_ref(), Some(id), "{field}");
         }
         for none in [Some("null"), None] {
             let state = RunState::from_text(&saved_with(&[(field, none)])).unwrap();
-            assert_eq!((state.base, state.merged_base), (None, None), "{field} {none:?}");
+            let commits =
+                [state.base, state.start_commit, state.head_before_turns, state.merged_base, state.setup_owed];
+            assert_eq!(commits, [const { None::<String> }; 5], "{field} {none:?}");
         }
     }
 }
@@ -641,15 +686,33 @@ fn a_branch_or_base_branch_that_is_null_missing_or_a_branch_name_reads() {
     }
 }
 
-/// It goes to `git worktree add` as an argument.
+/// The worktree goes to `git worktree add` as an argument, and either is where a run's commands run (work_dir).
 #[test]
-fn a_worktree_that_is_no_absolute_path_makes_the_run_unreadable_naming_run_and_field() {
-    for text in ["-x", "--force", "relative/dir", "./dir", ""] {
-        let run = read_saved(0, &saved_object(&[("worktree", Some(&Value::from(text).to_string()))]));
-        let problem = format!("run state r1 is invalid: worktree: {text:?} is not an absolute path");
-        assert_eq!(run.problem(), Some(problem.as_str()));
-        assert_eq!(run.state().unwrap_err().0, problem);
-        assert_eq!(run.shown().worktree, None, "{text:?}");
+fn a_cwd_or_worktree_that_is_no_absolute_path_makes_the_run_unreadable_naming_run_and_field() {
+    for field in ["cwd", "worktree"] {
+        for text in ["-x", "--force", "relative/dir", "./dir", "~/dir", ""] {
+            let saved = [("phase", Some("\"build\"")), (field, Some(&*Value::from(text).to_string()))];
+            let run = read_saved(0, &saved_object(&saved));
+            let problem = format!("run state r1 is invalid: {field}: {text:?} is not an absolute path");
+            assert_eq!(run.problem(), Some(problem.as_str()));
+            assert_eq!(run.state().unwrap_err().0, problem);
+            let shown = run.shown();
+            let cwd = if field == "cwd" { "" } else { "/p" };
+            assert_eq!((shown.cwd.as_str(), shown.worktree.as_deref()), (cwd, None), "{field} {text:?}");
+            assert_eq!(shown.phase, "build", "{field} {text:?}");
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_run_shows_the_cwd_it_saves_and_none_when_it_saves_none() {
+    let shown_cwd = |cwd: Option<&str>| {
+        let run = read_saved(0, &saved_object(&[("round", Some("\"2\"")), ("cwd", cwd)]));
+        assert!(run.problem().is_some());
+        run.shown().cwd.clone()
+    };
+    for (saved, shown) in [(Some("\"/p\""), "/p"), (Some("\"/\""), "/"), (Some("3"), ""), (None, "")] {
+        assert_eq!(shown_cwd(saved), shown, "{saved:?}");
     }
 }
 
@@ -692,6 +755,38 @@ fn fix_rounds_whose_heads_are_full_commit_ids_read() {
         let state = RunState::from_text(&saved_with(&[("watch_fixes", Some(&rounds))])).unwrap();
         let heads: Vec<&str> = state.watch_fixes.iter().map(|fix| fix.head.as_str()).collect();
         assert_eq!(heads, [BASE_COMMIT, id.as_str()]);
+    }
+}
+
+/// A fix round's commits off the run's branch go to git as revisions, as its head does.
+#[test]
+fn a_fix_rounds_commits_off_the_branch_read_only_as_full_commit_ids() {
+    let read = |[known, without, told, made, at, before, unnamed, other, alike]: [&str; 9]| {
+        let round = format!(
+            r#"[{{"head":"{BASE_COMMIT}","cause":{{"checks":["build"]}},"quality_round_before":0,"ended":null,
+                "left_out":{{"commits":["{told}"],"made":["{made}"],"branch_at":"{at}",
+                "unnamed":{{"{unnamed}":["{other}"]}},"alike":["{alike}"]}},
+                "known_off_branch":["{known}"],"went_without":["{without}"],"made_before":["{before}"]}}]"#
+        );
+        RunState::from_text(&saved_with(&[("watch_fixes", Some(&round))]))
+    };
+    let fix = read([BASE_COMMIT; 9]).unwrap().watch_fixes.remove(0);
+    let commits = BTreeSet::from([BASE_COMMIT.to_string()]);
+    assert_eq!(
+        (&fix.known_off_branch, &fix.went_without, fix.made_before.as_ref()),
+        (&commits, &commits, Some(&commits))
+    );
+    let unnamed = [(BASE_COMMIT.to_string(), commits.clone())].into();
+    let (made, alike) = (commits.clone(), commits.clone());
+    let told = LeftOut { commits, made, unnamed, alike, branch_at: BASE_COMMIT.into() };
+    assert_eq!(fix.left_out, Some(told));
+    for text in ["--output=x", "main", ""] {
+        for field in 0..9 {
+            let mut commits = [BASE_COMMIT; 9];
+            commits[field] = text;
+            let error = read(commits).unwrap_err().to_string();
+            assert!(error.contains(&format!("{text:?} is not a full commit id")), "{error}");
+        }
     }
 }
 

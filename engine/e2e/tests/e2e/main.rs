@@ -201,6 +201,7 @@ scenarios!(
     workflow_quick,
     workflows_listed,
     worktree_run,
+    worktree_set_up,
 );
 
 /// The desktop app's tests replay what serve sends: `ui/src/test/recorded-stream.json` is app_event_stream's event

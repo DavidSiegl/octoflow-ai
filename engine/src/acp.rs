@@ -29,10 +29,12 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::acp_adapter::Installs;
-use crate::agents::{AgentError, AgentLaunch, Agents, LaunchedModel, RunPlaces, Seen, Started, Waiting};
-use crate::env::without_withheld;
+use crate::agents::{
+    Activity, AgentError, AgentLaunch, Agents, LaunchedModel, LimitStanding, RunPlaces, Seen, Started, Waiting,
+};
+use crate::env::child_env_of;
 use crate::error::OrchestratorError;
-use crate::harness::{harness, AcpLaunch, AcpProgram, Harness, ModeSetting, Tokens, Usage};
+use crate::harness::{harness, AcpLaunch, AcpProgram, Harness, ModeSetting, Tokens, Usage, UsageLimit};
 use crate::host::Host;
 use crate::human::Human;
 use crate::interrupt::Interrupt;
@@ -62,6 +64,10 @@ const KILL_SETTLE_MS: u64 = if cfg!(test) { 500 } else { 2_000 };
 
 /// How often, in milliseconds, a settle looks at the run's Ctrl-C while it waits.
 const SETTLE_SLICE_MS: u64 = 100;
+
+/// How long after an agent answered with a limit's error its harness may still be writing the session log's line of it,
+/// in milliseconds: Claude Code writes its log behind its answers. Tests wait less.
+const LIMIT_LOG_MS: u64 = if cfg!(test) { 300 } else { 5_000 };
 
 /// The protocol version the engine speaks (ACP's `initialize`).
 const PROTOCOL_VERSION: u64 = 1;
@@ -137,7 +143,7 @@ impl<'h> AcpAgents<'h> {
         let running = Running { agents: Mutex::new(HashMap::new()), interrupt: interrupt.clone() };
         AcpAgents {
             human,
-            env: without_withheld(vars),
+            env: child_env_of(vars),
             listener: Mutex::new(None),
             running: Arc::new(running),
             journals: Mutex::new(HashMap::new()),
@@ -294,8 +300,17 @@ impl Agents for AcpAgents<'_> {
         }
     }
 
-    /// Nothing: the run's place is its agents, and it launched none.
-    fn close_unused(&self, _run: &RunState, _human: &dyn Human) {}
+    /// No orchestrator runs in an agent of its own.
+    fn close_unless_inside(&self, run: &RunState, human: &dyn Human) -> Option<String> {
+        self.close(run, human);
+        None
+    }
+
+    /// Always as close, for the reason close_unless_inside is.
+    fn vacate(&self, run: &mut RunState, human: &dyn Human) -> Result<(), AgentError> {
+        self.close(run, human);
+        Ok(())
+    }
 
     /// The record names the agent `<role>-<run key>`, as herdr's, and places it nowhere. The role's journal is opened
     /// first (journal), so that a saved record never lists an agent whose conversation the app cannot read.
@@ -342,7 +357,8 @@ impl Agents for AcpAgents<'_> {
         Ok(connection.wait_unblocked(seconds))
     }
 
-    /// An agent that answered a prompt with an error is told to the human, killed, and found exited.
+    /// An agent that answered a prompt with an error is told to the human, killed, and found exited, but for a limit's
+    /// error (usage_limit).
     fn find(&self, _run: &RunState, role: &str) -> Result<Option<Seen>, AgentError> {
         let mut agents = self.lock();
         let Some(agent) = agents.get(role) else { return Ok(None) };
@@ -356,6 +372,48 @@ impl Agents for AcpAgents<'_> {
                 agents.remove(role);
                 Ok(None)
             }
+        }
+    }
+
+    /// The agent's error says that it is limited, and its harness's session log, where it keeps one, by what and until
+    /// when. Without a line of it there, or a log that can be read, the error alone counts, once the log has had
+    /// LIMIT_LOG_MS to be written.
+    fn usage_limit(
+        &self,
+        _run: &RunState,
+        host: &dyn Host,
+        role: &str,
+        _activity: Activity,
+    ) -> Result<LimitStanding, AgentError> {
+        // Copied out of the lock, which the socket's threads need while the log is read.
+        let Some((connection, session, kind)) =
+            self.lock().get(role).map(|a| (a.connection.clone(), a.session.clone(), a.harness))
+        else {
+            return Ok(LimitStanding::Clear);
+        };
+        let Some(limited) = connection.limited() else {
+            return Ok(if connection.held() { LimitStanding::Unsettled } else { LimitStanding::Clear });
+        };
+        let h = harness(kind)?;
+        let log = host.session_log(kind, &session, None).unwrap_or_else(|e| {
+            self.human.log(&format!("[{role}] cannot read {kind}'s session log for its limit's reset: {e}"));
+            None
+        });
+        let refused_at = (limited.sent * 1000.0) as i64;
+        match log.and_then(|log| h.rate_limit(&log, limited.sent)) {
+            Some(limit) if !limit.of_subscription => {
+                connection.fail_limited();
+                Ok(LimitStanding::Clear)
+            }
+            Some(limit) => Ok(LimitStanding::Reached(UsageLimit {
+                resets_at: limit.resets_at,
+                refused_at,
+                worked: limited.worked,
+            })),
+            None if h.logs_limits() && limited.answered.elapsed() < Duration::from_millis(LIMIT_LOG_MS) => {
+                Ok(LimitStanding::Unsettled)
+            }
+            None => Ok(LimitStanding::Reached(UsageLimit { resets_at: None, refused_at, worked: limited.worked })),
         }
     }
 
@@ -414,7 +472,7 @@ impl Agents for AcpAgents<'_> {
     ) -> Result<Option<Vec<Usage>>, OrchestratorError> {
         let Some(log) = host.read(&usage_file(run))? else { return Ok(None) };
         let usage = session_usage(&log, session);
-        Ok((!usage.is_empty()).then_some(usage))
+        Ok(usage.iter().any(|u| u.tokens.is_some()).then_some(usage))
     }
 
     fn waited_seconds(&self, run: &RunState, role: &str, from: i64, to: i64) -> Result<Option<i64>, OrchestratorError> {
@@ -564,7 +622,8 @@ fn group_record(dir: &str, role: &str) -> String {
 }
 
 /// The token usage the run recorded for session, oldest first (Usage::when being when the prompt was sent), from log,
-/// the run's USAGE_FILE as it is on disk. A line that does not read is passed over.
+/// the run's USAGE_FILE as it is on disk. A line that does not read is passed over; one whose tokens are null is a
+/// prompt whose tokens are not known.
 pub fn session_usage(log: &str, session: &str) -> Vec<Usage> {
     let mut out = vec![];
     for line in log.lines() {
@@ -575,13 +634,17 @@ pub fn session_usage(log: &str, session: &str) -> Vec<Usage> {
         let (Some(when), Some(tokens)) = (record.get("when").and_then(Value::as_f64), record.get("tokens")) else {
             continue;
         };
+        if tokens.is_null() {
+            out.push(Usage { when, tokens: None });
+            continue;
+        }
         let count = |key: &str| tokens.get(key).and_then(Value::as_i64);
         let (Some(input), Some(output), Some(cache_read), Some(cache_write)) =
             (count("input"), count("output"), count("cache_read"), count("cache_write"))
         else {
             continue;
         };
-        out.push(Usage { when, tokens: Tokens { input, output, cache_read, cache_write } });
+        out.push(Usage { when, tokens: Some(Tokens { input, output, cache_read, cache_write }) });
     }
     out
 }

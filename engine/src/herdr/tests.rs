@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use super::fake::{resumed_session, Call, FakeHerdr, Turn};
 use super::*;
-use crate::agents::AgentLaunch;
-use crate::harness::harness;
+use crate::agents::{Activity, AgentLaunch, LimitStanding};
+use crate::harness::{harness, UsageLimit};
 use crate::host::fake::{FakeHost, BASE_COMMIT};
-use crate::host::tests::{assert_scrubbed, environment, tool, with_pathspec_switches};
+use crate::host::tests::{assert_scrubbed, environment, tool, with_git_variables};
 use crate::host::Host;
 use crate::state::{AgentRecord, RunState};
 use crate::test_support::{ended, hearing_sigint, raise_once_written, recorded_state, recordings, until_told, TempDir};
@@ -428,6 +428,8 @@ fn the_other_commands_and_their_answers() {
     assert_eq!(last(&ran).0[7], "down");
     herdr.rename_pane("w1:p2", "Builder").unwrap();
     assert_eq!(last(&ran).0, with(&["pane", "rename", "w1:p2", "Builder"]));
+    herdr.close_pane("w1:p2").unwrap();
+    assert_eq!(last(&ran).0, with(&["pane", "close", "w1:p2"]));
     herdr.close_workspace("w1", None).unwrap();
     assert_eq!(last(&ran).0, with(&["workspace", "close", "w1"]));
     herdr.notify("Run finished: APPROVE", "the task").unwrap();
@@ -580,13 +582,14 @@ fn the_server_herdr_reaches_is_its_environment_s() {
 fn the_workspace_herdr_s_client_runs_in_is_its_pane_s() {
     let own = |machine: Option<&str>, set: &[(&str, &str)]| {
         let vars: Vec<_> = set.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect();
-        ProcessHerdr::in_environment(machine, vars.into_iter(), &Interrupt::new()).own_workspace()
+        let herdr = ProcessHerdr::in_environment(machine, vars.into_iter(), &Interrupt::new());
+        (herdr.own_workspace(), herdr.own_pane())
     };
-    let pane = [("HERDR_ENV", "1"), ("HERDR_WORKSPACE_ID", "w2F")];
-    assert_eq!(own(None, &pane).as_deref(), Some("w2F"));
-    assert_eq!(own(None, &[("PATH", "/bin")]), None);
+    let pane = [("HERDR_ENV", "1"), ("HERDR_WORKSPACE_ID", "w2F"), ("HERDR_PANE_ID", "w2F:p3")];
+    assert_eq!(own(None, &pane), (Some("w2F".to_string()), Some("w2F:p3".to_string())));
+    assert_eq!(own(None, &[("PATH", "/bin")]), (None, None));
     // The pane is this machine's, the run's workspaces the herdr machine's.
-    assert_eq!(own(Some("box"), &pane), None);
+    assert_eq!(own(Some("box"), &pane), (None, None));
 }
 
 #[test]
@@ -683,6 +686,7 @@ fn workspace_and_pane_gone() {
     assert_eq!(herdr.workspace_exists("wA", None), Ok(false));
     let (herdr, _) = answering(None, 1, "", &error("pane_not_found", "x"));
     assert_eq!(herdr.pane_exists("wA:p1"), Ok(false));
+    assert_eq!(herdr.close_pane("wA:p1"), Ok(()));
 }
 
 #[test]
@@ -707,7 +711,7 @@ fn herdr_gets_no_pathspec_switches() {
     let d = TempDir::new();
     let env = d.join("env");
     tool(&d.path(), "herdr", &format!("#!/bin/sh\nenv > '{env}'\necho '{{\"result\": {{}}}}'\n"));
-    let vars = environment(Some(&d.path()), &with_pathspec_switches());
+    let vars = environment(Some(&d.path()), &with_git_variables());
     ProcessHerdr::in_environment(None, vars.into_iter(), &Interrupt::new()).focus("x").unwrap();
     assert_scrubbed(&std::fs::read_to_string(env).unwrap());
 }
@@ -920,6 +924,61 @@ fn fakeherdr_plays_each_role_s_scripted_turns() {
     assert_eq!(s.run.run_id, run.run_id);
 }
 
+/// The line Claude Code logs for a usage limit that resets at 1_791_003_600, trimmed.
+const LIMIT_LINE: &str = r#"{"type": "assistant", "timestamp": "2026-10-03T04:00:01.500Z", "error": "rate_limit", "apiError": "usage_limit_reached", "quotaLimits": {"resetsAt": 1791003600}}"#;
+
+/// How a builder of harness kind in session s-1 stands to its usage limit, showing activity, on host.
+fn builder_s_limit(host: &FakeHost, kind: &str, activity: Activity) -> LimitStanding {
+    let mut run = RunState::new("20260929-120000-a1b2c3", "add a rate limiter", "/proj");
+    let mut agent = AgentRecord::new("build-a1b2c3", "w1:p2", kind);
+    agent.session = Some("s-1".to_string());
+    run.agents.insert("build".to_string(), agent);
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), run.clone(), vec![]);
+    crate::agents::Agents::usage_limit(&herdr, &run, host, "build", activity).expect("usage_limit")
+}
+
+/// A host whose claude and pi sessions s-1 each logged LIMIT_LINE last.
+fn limited_host() -> FakeHost {
+    let host = FakeHost::default();
+    for kind in ["claude", "pi"] {
+        let log = format!("{LIMIT_LINE}\n");
+        host.state().session_logs.insert((kind.to_string(), "s-1".to_string()), log);
+    }
+    host
+}
+
+#[test]
+fn only_an_idle_claude_agent_s_log_is_read_for_its_usage_limit() {
+    let host = limited_host();
+    let reached = LimitStanding::Reached(UsageLimit {
+        resets_at: Some(1_791_003_600),
+        refused_at: 1_791_000_001_500,
+        worked: true,
+    });
+
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Working), LimitStanding::Unsettled);
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Unknown), LimitStanding::Unsettled);
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Blocked), LimitStanding::Clear);
+    for other in ["codex", "pi", "agy", "opencode"] {
+        for activity in [Activity::Idle, Activity::Working] {
+            assert_eq!(builder_s_limit(&host, other, activity), LimitStanding::Clear, "{other}");
+        }
+    }
+    assert_eq!(host.state().session_logs_read, []);
+
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Idle), reached);
+    assert_eq!(host.state().session_logs_read, [("claude".to_string(), "s-1".to_string())]);
+}
+
+#[test]
+fn a_claude_agent_whose_log_is_missing_or_cannot_be_read_stands_at_no_limit() {
+    assert_eq!(builder_s_limit(&FakeHost::default(), "claude", Activity::Idle), LimitStanding::Clear);
+
+    let host = limited_host();
+    host.state().session_logs_error = Some("cat: Permission denied".to_string());
+    assert_eq!(builder_s_limit(&host, "claude", Activity::Idle), LimitStanding::Clear);
+}
+
 #[test]
 fn a_resumed_session_is_read_in_each_harness_s_syntax() {
     for (kind, args, session) in [
@@ -1021,7 +1080,12 @@ fn herdr_does_not_open_a_run_whose_agents_run_over_acp() {
 fn an_agent_that_does_not_come_up_in_time_is_reported_with_its_pane() {
     let herdr = ProcessHerdr::with_runner(None, |argv, _| {
         let late = error("timeout", "timed out waiting for agent startup").into_bytes();
-        Ok(if argv[1..3] == ["agent", "start"] { (1, vec![], late) } else { (0, result("{}").into_bytes(), vec![]) })
+        let at_its_prompt = r#"{"process_info": {"shell_pid": 7, "foreground_process_group_id": 7}}"#;
+        Ok(match argv[1..3].join(" ").as_str() {
+            "agent start" => (1, vec![], late),
+            "pane process-info" => (0, result(at_its_prompt).into_bytes(), vec![]),
+            _ => (0, result("{}").into_bytes(), vec![]),
+        })
     });
     let mut run = RunState::new("20260929-120000-a1b2c3", "a task", "/proj");
     run.agents.insert("build".into(), AgentRecord::new("build-a1b2c3", "w1:p2", "codex"));

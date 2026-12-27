@@ -83,6 +83,19 @@ struct Pending {
     options: Vec<String>,
 }
 
+/// How an agent answered a prompt with an error that names a rate or usage limit (limit_error).
+#[derive(Clone, Debug)]
+pub(super) struct Limited {
+    /// When the prompt was sent, in seconds since the epoch.
+    pub sent: f64,
+    /// When the error came.
+    pub answered: Instant,
+    /// Whether the agent had worked since the limit's error before this one (State::held); true for its first.
+    pub worked: bool,
+    /// The error's message.
+    error: String,
+}
+
 /// The agent as its messages so far show it.
 #[derive(Default)]
 struct State {
@@ -104,8 +117,14 @@ struct State {
     /// Each of its requests for a permission answered, by number: the optionId it was answered with, or `cancelled`,
     /// and by whom, as the journal's `answered` says.
     answered: HashMap<u64, (String, String)>,
-    /// The error it answered a prompt with, until Connection::failure takes it.
+    /// The error it answered a prompt with, until Connection::failure takes it; never one of a limit (limited).
     failure: Option<String>,
+    /// The limit's error it answered its last prompt with, after which it goes on with its session; None again once a
+    /// prompt is sent, and once Connection::fail_limited took it for a failure.
+    limited: Option<Limited>,
+    /// True from its answering a prompt with a limit's error until it works again: makes a tool call, sends a thought
+    /// or answers a prompt. Its message text does not count, since both adapters send a limit's own notice as one.
+    held: bool,
     /// Why the run waits on the human's message to it, as crate::agents::Waiting::name names it, since
     /// Connection::await_human; None again once a prompt is sent, and before.
     waiting: Option<&'static str>,
@@ -366,6 +385,25 @@ impl Connection {
         self.shared.lock().failure.take()
     }
 
+    /// How the agent answered its last prompt with a limit's error; None when it did not, or has been prompted since.
+    pub(super) fn limited(&self) -> Option<Limited> {
+        self.shared.lock().limited.clone()
+    }
+
+    /// Whether the agent has answered a prompt with a limit's error and not worked since (State::held).
+    pub(super) fn held(&self) -> bool {
+        self.shared.lock().held
+    }
+
+    /// Take the limit's error the agent answered its last prompt with (limited) as any other error: its failure,
+    /// journaled as `exited`. Nothing without one.
+    pub(super) fn fail_limited(&self) {
+        let mut state = self.shared.lock();
+        if let Some(limited) = state.limited.take() {
+            self.shared.fail(&mut state, limited.error);
+        }
+    }
+
     /// Kill the agent and every process of its group, and reap it; nothing to do once done. From then on it is
     /// exited (activity), whether or not its output has ended yet.
     pub(super) fn kill(&self) {
@@ -399,9 +437,19 @@ impl Shared {
     fn begin_prompt(&self, state: &mut State, session: &str, text: &str, from: &str) -> u64 {
         self.journal.write("prompt", json!({"text": text, "from": from}));
         state.waiting = None;
+        state.limited = None;
         let id = state.take_id();
         state.prompts.insert(id, (now(), session.to_string()));
         id
+    }
+
+    /// Keep error, which the agent answered a prompt with, as its failure in state, this Shared's, and journal it as
+    /// its exit where nothing has yet.
+    fn fail(&self, state: &mut State, error: String) {
+        if !std::mem::replace(&mut state.exit_journaled, true) {
+            self.journal.write("exited", json!({"error": error}));
+        }
+        state.failure = Some(error);
     }
 
     /// Take the agent as exited, and journal it so where nothing has yet.
@@ -478,6 +526,10 @@ fn read(output: impl BufRead, input: &Mutex<ChildStdin>, shared: &Shared, usage:
             }
             (Some("session/update"), None) => {
                 let update = message.get("params").and_then(|p| p.get("update")).cloned().unwrap_or(Value::Null);
+                let kind = update.get("sessionUpdate").and_then(Value::as_str);
+                if matches!(kind, Some("tool_call" | "agent_thought_chunk")) {
+                    shared.lock().held = false;
+                }
                 shared.journal.write("update", json!({"update": update}));
                 continue;
             }
@@ -498,8 +550,9 @@ fn read(output: impl BufRead, input: &Mutex<ChildStdin>, shared: &Shared, usage:
 
 /// Take the agent's reply message to the request of id into state, shared's: a prompt's ends it, its usage appended
 /// to the file at usage and journaled as `turn_end`, or its error kept as the agent's failure and journaled as
-/// `exited`; a request's is handed to the Connection::request waiting for it. A reply to no request still waiting is
-/// passed over.
+/// `exited`, but for a limit's (limit_error), which is kept as State::limited and journaled as `turn_end`, since the
+/// agent and its session go on, with its tokens, which the error does not say, appended as unknown; a request's is
+/// handed to the Connection::request waiting for it. A reply to no request still waiting is passed over.
 fn replied(shared: &Shared, state: &mut State, id: Option<u64>, message: &serde_json::Map<String, Value>, usage: &str) {
     let Some(id) = id else { return };
     let reply = match (message.get("result"), message.get("error")) {
@@ -510,23 +563,20 @@ fn replied(shared: &Shared, state: &mut State, id: Option<u64>, message: &serde_
     if let Some((sent, session)) = state.prompts.remove(&id) {
         match reply {
             Ok(result) => {
+                state.held = false;
                 let reason = result.get("stopReason").cloned().unwrap_or(Value::Null);
                 shared.journal.write("turn_end", json!({"stopReason": reason}));
-                if let Some(line) = usage_line(&session, sent, &result) {
-                    // A usage not recorded costs only its turn's token count.
-                    let _ = OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(usage)
-                        .and_then(|mut f: File| f.write_all(line.as_bytes()));
+                if let Some(tokens) = answer_tokens(&result) {
+                    record_usage(usage, &session, sent, Some(tokens));
                 }
             }
-            Err(e) => {
-                if !std::mem::replace(&mut state.exit_journaled, true) {
-                    shared.journal.write("exited", json!({"error": e}));
-                }
-                state.failure = Some(e);
+            Err(error) if message.get("error").is_some_and(limit_error) => {
+                shared.journal.write("turn_end", json!({"stopReason": "usage_limit"}));
+                record_usage(usage, &session, sent, None);
+                let worked = !std::mem::replace(&mut state.held, true);
+                state.limited = Some(Limited { sent, answered: Instant::now(), worked, error });
             }
+            Err(e) => shared.fail(state, e),
         }
         return;
     }
@@ -535,21 +585,35 @@ fn replied(shared: &Shared, state: &mut State, id: Option<u64>, message: &serde_
     }
 }
 
-/// The line of the usage file (super::session_usage) for a prompt sent in session at sent, in seconds since the epoch,
-/// from the result the agent answered it with: None when that has no usage, or one without its input or output
-/// tokens. A cache count it leaves out is 0. The time is the prompt's sending, not its
-/// answer's, so the usage counts to the turn that sent it (crate::summary::turn_tokens), even when the agent answers
-/// after it has written the turn's handoff file.
-fn usage_line(session: &str, sent: f64, result: &Value) -> Option<String> {
+/// Whether error, a JSON-RPC error an agent answered a prompt with, names a limit in its `data`: `errorKind`
+/// `rate_limit` from claude-agent-acp 0.101.0, which is any refusal for too many requests, or `codexErrorInfo`
+/// `usageLimitExceeded` from codex-acp 2.5.0.
+fn limit_error(error: &Value) -> bool {
+    let named = |key: &str| error.pointer(&format!("/data/{key}")).and_then(Value::as_str);
+    named("errorKind") == Some("rate_limit") || named("codexErrorInfo") == Some("usageLimitExceeded")
+}
+
+/// Append the tokens of a prompt sent in session at sent, in seconds since the epoch, to the usage file at usage
+/// (super::session_usage): None for tokens not known. The time is the prompt's sending, not its answer's, so the usage
+/// counts to the turn that sent it (crate::summary::turn_tokens), even when the agent answers after it has written the
+/// turn's handoff file. A usage that cannot be written costs only its turn's token count, and is passed over.
+fn record_usage(usage: &str, session: &str, sent: f64, tokens: Option<Tokens>) {
+    let line = json!({"session": session, "when": sent, "tokens": tokens.map(|t| t.to_json())}).to_string() + "\n";
+    let _ =
+        OpenOptions::new().create(true).append(true).open(usage).and_then(|mut f: File| f.write_all(line.as_bytes()));
+}
+
+/// The tokens the result an agent answered a prompt with says it used: None when that has no usage, or one without its
+/// input or output tokens. A cache count it leaves out is 0.
+fn answer_tokens(result: &Value) -> Option<Tokens> {
     let usage = result.get("usage")?.as_object()?;
     let count = |key: &str| usage.get(key).and_then(Value::as_i64);
-    let tokens = Tokens {
+    Some(Tokens {
         input: count("inputTokens")?,
         output: count("outputTokens")?,
         cache_read: count("cachedReadTokens").unwrap_or(0),
         cache_write: count("cachedWriteTokens").unwrap_or(0),
-    };
-    Some(json!({"session": session, "when": sent, "tokens": tokens.to_json()}).to_string() + "\n")
+    })
 }
 
 /// Have command's process killed (SIGKILL) when the thread that spawns it exits (PR_SET_PDEATHSIG), and never start

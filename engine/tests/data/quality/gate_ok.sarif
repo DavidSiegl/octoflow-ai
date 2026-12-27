@@ -1,0 +1,68 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "octoflow-gate",
+          "semanticVersion": "<version>",
+          "informationUri": "https://github.com/DavidSiegl/octoflow-gate",
+          "rules": [
+            {
+              "id": "untested-edit",
+              "shortDescription": {
+                "text": "untested-edit"
+              },
+              "fullDescription": {
+                "text": "Found by `untested-edit`, one of the gate's checks."
+              },
+              "help": {
+                "text": "What `untested-edit` judges and why: https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#untested-edit"
+              },
+              "helpUri": "https://github.com/DavidSiegl/octoflow-gate/blob/v<version>/docs/quality-gate.md#untested-edit"
+            }
+          ]
+        }
+      },
+      "invocations": [
+        {
+          "executionSuccessful": true
+        }
+      ],
+      "originalUriBaseIds": {
+        "%SRCROOT%": {
+          "description": {
+            "text": "The top of the git working tree the gate judged."
+          }
+        }
+      },
+      "results": [
+        {
+          "ruleId": "untested-edit",
+          "level": "warning",
+          "message": {
+            "text": "The change adds or edits code here, and adds or edits no test: a behaviour it changes may be untested."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "f.py",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "octoflowGateFingerprint/v1": "3f3f554b87e53618",
+            "primaryLocationLineHash": "3f3f554b87e53618:1"
+          }
+        }
+      ]
+    }
+  ]
+}
