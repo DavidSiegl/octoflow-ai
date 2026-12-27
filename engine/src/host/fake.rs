@@ -746,6 +746,8 @@ impl FakeState {
                 }
                 return ok(&self.merges.iter().map(|m| format!("{m}\n")).collect::<String>());
             }
+            // One file for any pair of commits, also for a commit and itself, where git lists none.
+            ["diff-tree", .., _, _] => return ok("fixed.py\0"),
             ["rev-list", "--count", commits] => {
                 let (start, branch) = commits.split_once("..refs/heads/").unwrap_or_default();
                 let at_start = (self.branch_commit(branch) == Some(start)).then_some(&0);

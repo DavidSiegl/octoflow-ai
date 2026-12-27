@@ -780,14 +780,15 @@ impl Host for Unscanned<'_> {
         Ok(vec![])
     }
 
+    /// Gives the reply's first line as its id, so that WatchFix::replies tells what was posted.
     fn reply_to_thread(
         &self,
         _cwd: &str,
         _url: &str,
         _thread: &str,
-        _body: &str,
+        body: &str,
     ) -> Result<String, crate::host::GhError> {
-        Ok("reply-1".to_string())
+        Ok(body.lines().next().unwrap_or_default().to_string())
     }
 }
 

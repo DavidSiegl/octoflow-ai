@@ -1220,6 +1220,13 @@ pub(super) fn left_out_path(path: &str) -> String {
     format!("{stem}.left-out{ext}")
 }
 
+/// Where a review round's report at path is moved that says `fixed` of a pull request whose files the round would leave
+/// as they are (Workflow::asks_again), and the round's answers to the gate with it.
+pub(super) fn unchanged_path(path: &str) -> String {
+    let (stem, ext) = split_extension(path);
+    format!("{stem}.unchanged{ext}")
+}
+
 /// Where a malformed handoff file is moved for its retry (Workflow::set_aside): a verdict file, or a review round's
 /// report.
 pub(super) fn rejected_path(path: &str) -> String {

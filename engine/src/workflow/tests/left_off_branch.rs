@@ -18,10 +18,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-const FIXED: &str = "## Thread 1\nAnswer: fixed\n\nDone.\n";
-const DECLINED: &str = "## Thread 1\nAnswer: declined\n\nNo.\n";
+pub(super) const FIXED: &str = "## Thread 1\nAnswer: fixed\n\nDone.\n";
+pub(super) const DECLINED: &str = "## Thread 1\nAnswer: declined\n\nNo.\n";
 
-fn review() -> FixCause {
+pub(super) fn review() -> FixCause {
     FixCause::Review(vec!["T1".into()])
 }
 
@@ -30,12 +30,12 @@ fn build() -> FixCause {
 }
 
 /// git args in the directory dir; what it printed, trimmed.
-fn git(dir: &str, args: &[&str]) -> String {
+pub(super) fn git(dir: &str, args: &[&str]) -> String {
     ProcessHost::local(&Interrupt::new()).git(dir, args).unwrap().trim().to_string()
 }
 
 /// Commit a file of that name in dir.
-fn commit(dir: &str, name: &str) {
+pub(super) fn commit(dir: &str, name: &str) {
     put(&format!("{dir}/{name}"), &format!("{name}\n"));
     git(dir, &["add", name]);
     git(dir, &["commit", "--quiet", "-m", name]);
@@ -58,7 +58,7 @@ fn turn(report: &'static str, work: impl Fn(&str) + 'static) -> Turn {
 
 /// Call body with the project, the Workflow of a run in fix round 1 for cause, in its own worktree of BRANCH, whose
 /// pushed commit the round answers, that commit, and what the run told the human; the Builder's turns are turns.
-fn in_round(cause: FixCause, turns: Vec<Turn>, body: impl FnOnce(&Project, &mut Workflow, &str, &Told)) {
+pub(super) fn in_round(cause: FixCause, turns: Vec<Turn>, body: impl FnOnce(&Project, &mut Workflow, &str, &Told)) {
     let p = Project::new();
     p.repo.git(&["branch", "other"]);
     p.repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &p.own()]);
@@ -74,12 +74,12 @@ fn in_round(cause: FixCause, turns: Vec<Turn>, body: impl FnOnce(&Project, &mut 
 }
 
 /// Take the round on to its end or failure.
-fn go_on(wf: &mut Workflow) -> Result<(), String> {
+pub(super) fn go_on(wf: &mut Workflow) -> Result<(), String> {
     wf.fix_round(URL, &[asked()]).map_err(|stopped| stopped.to_string())
 }
 
 /// Assert that the round stopped with nothing at origin but head and no thread answered.
-fn assert_nothing_said(p: &Project, wf: &Workflow, head: &str) {
+pub(super) fn assert_nothing_said(p: &Project, wf: &Workflow, head: &str) {
     assert_eq!(p.branch_commits().1.as_deref(), Some(head));
     let fix = &wf.state.watch_fixes[0];
     assert_eq!((fix.ended.clone(), fix.pushed.clone(), fix.replies.len()), (None, None, 0));
@@ -93,7 +93,7 @@ fn assert_nothing_pushed_but_answered(p: &Project, wf: &Workflow, head: &str) {
 }
 
 /// The files of the commit the round pushed that head lacks.
-fn pushed_files(p: &Project, wf: &Workflow, head: &str) -> Vec<String> {
+pub(super) fn pushed_files(p: &Project, wf: &Workflow, head: &str) -> Vec<String> {
     let pushed = p.branch_commits().1.unwrap();
     assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Pushed(pushed.clone())));
     git(&p.repo.path, &["diff", "--name-only", head, &pushed]).lines().map(str::to_string).collect()

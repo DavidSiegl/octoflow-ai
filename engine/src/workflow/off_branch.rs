@@ -131,10 +131,12 @@ impl Workflow<'_> {
             // One answered already would get no second turn if it failed again. So also when this is done again after
             // the file was moved, which leaves the round before it, answered, as the last.
             if a > 0 && self.host.read(&format!("{}/watch-fix-{k}-{a}.md", self.state.dir()))?.is_none() {
-                self.set_aside_left_out(&self.state.quality_path(n, q))?;
+                self.move_aside(&self.state.quality_path(n, q), left_out_path)?;
             }
         } else {
-            self.set_reports_aside(k)?;
+            self.set_reports_aside(k, left_out_path)?;
+            // The turn taken again has a retry of its own.
+            self.state.retried.retain(|retried| *retried != format!("watch-fix-{k}.md"));
             self.human.log(&format!(
                 "fix round {k} goes on without the commits left off {branch}, {}, and its turn is taken again",
                 still.join(", ")
@@ -343,18 +345,20 @@ impl Workflow<'_> {
         Ok(q)
     }
 
-    /// Move the run's file at path aside (left_out_path), with its record among the turns, unsaved. Errors: it cannot
+    /// Move the run's file at path to where aside puts it, with its record among the turns, unsaved. Errors: it cannot
     /// be moved.
-    fn set_aside_left_out(&mut self, path: &str) -> Result<(), OrchestratorError> {
-        let aside = left_out_path(path);
+    fn move_aside(&mut self, path: &str, aside: fn(&str) -> String) -> Result<(), OrchestratorError> {
+        let aside = aside(path);
         self.host.rename(path, &aside)?;
         self.state.turns.moved(file_name(path), file_name(&aside));
         Ok(())
     }
 
-    /// Move each report the turns of fix round k wrote aside, unsaved, so that the turns are owed again, and have the
-    /// next be judged as new quality rounds. Errors: a file cannot be read or moved.
-    fn set_reports_aside(&mut self, k: usize) -> Result<(), OrchestratorError> {
+    /// Move each report the turns of fix round k wrote to where aside puts it, so that the turns are owed again, and
+    /// have the next be judged as new quality rounds. The round's own report, watch-fix-<k>.md, goes last, once the
+    /// rest is saved: wherever this dies, it is still there or the round is ready for the turn. Errors: a file cannot
+    /// be read or moved; saving fails.
+    pub(super) fn set_reports_aside(&mut self, k: usize, aside: fn(&str) -> String) -> Outcome<()> {
         let dir = self.state.dir();
         let mut written = vec![];
         let mut path = format!("{dir}/watch-fix-{k}.md");
@@ -363,13 +367,16 @@ impl Workflow<'_> {
             path = format!("{dir}/watch-fix-{k}-{}.md", written.len());
         }
         // The last first, so that dying in between leaves the others to be found by the same count.
-        for path in written.iter().rev() {
-            self.set_aside_left_out(path)?;
-            self.state.retried.retain(|retried| retried != file_name(path));
+        for path in written.iter().skip(1).rev() {
+            self.move_aside(path, aside)?;
         }
         (self.state.prompted, self.state.retrying) = (None, None);
         self.state.watch_fixes[k - 1].quality_round_before = self.last_judged(k)?;
-        Ok(())
+        self.save()?;
+        if let Some(report) = written.first() {
+            self.move_aside(report, aside)?;
+        }
+        self.save()
     }
 
     /// What the role of fix round k hears, at the end of its prompt, of commits off the run's branch that do not stop
@@ -596,7 +603,7 @@ impl Workflow<'_> {
     /// The paths of the files that `git diff-tree` tells of in tree for args, its options and commits: one commit, for
     /// what it changed, or two, for what they have differently. A renamed file is there by both its names, and a
     /// submodule whatever `.gitmodules`, which the role may have written, says to ignore. Errors: git's.
-    fn changed_files(&self, tree: &str, args: &[&str]) -> Result<BTreeSet<Vec<u8>>, OrchestratorError> {
+    pub(super) fn changed_files(&self, tree: &str, args: &[&str]) -> Result<BTreeSet<Vec<u8>>, OrchestratorError> {
         let options = ["--no-commit-id", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
         let listed = self.host.git_verbatim(tree, &[&["diff-tree"], &options[..], args].concat())?;
         Ok(listed.split(|&byte| byte == 0).filter(|path| !path.is_empty()).map(<[u8]>::to_vec).collect())
