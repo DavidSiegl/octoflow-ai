@@ -549,7 +549,8 @@ is of its source, and each hidden test rejects its task's starting point and acc
   (`[workspace.lints]`), and `rust-toolchain.toml`, the toolchain and components the Jenkins agent's image has.
 - `packaging/build-desktop.sh`: builds the desktop app with `tauri build`, at the release's version,
   through a release config the script writes and merges over `tauri.conf.json`, which bundles nothing. The app is
-  the one executable in it. It writes
+  the one executable in it. On Linux `tauri bundle` then makes the AppImage from the built program, tried up to three
+  times. It writes
   `dist/octoflow-desktop-<os>-<arch>` `.deb` and `.AppImage` on Linux, `.dmg` on macOS (signed ad hoc),
   each with its `.sha256`, and refuses a bundle without `build-binary.sh`'s third-party
   licenses, which it bundles as the resource `THIRD-PARTY-LICENSES.html`, and a `.deb` without the shell completion
