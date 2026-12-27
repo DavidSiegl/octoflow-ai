@@ -33,9 +33,10 @@ struct Hidden {
 
 /// proc, argv run on host, a git in cwd or a script that runs git there, with its standard error as it may be shown and
 /// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names argv as what to
-/// run by hand for the rest. A failure keeps git's words where git read its settings and origin's URLs, none that it may
-/// use has a login, and it cannot have gone on to a submodule whose URLs are not looked at; and where the command can have
-/// named no URL.
+/// run by hand for the rest. A failure keeps git's words where the URLs looked at could all be read and none may have a
+/// login; and where the command can have named no URL. Looked at are the project's and, but for a command that reaches
+/// a remote (REACHING), those of each submodule in the index that is checked out. A fetch or a push that may go on to
+/// submodules (Settings::may_go_on_to_submodules) keeps them only in a project that has none.
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
@@ -86,8 +87,8 @@ fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Complete
     Completed { stderr, ..proc }
 }
 
-/// What not to show of a failed git, run in cwd with args; None when its words can show no login. Of a script, args is
-/// empty, and any git may have been in it.
+/// What not to show of a failed git, run in cwd with args, by the URLs hiding_logins looks at; None when they give no
+/// reason to leave its words out. Of a script, args is empty, and any git may have been in it.
 fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
     let (given, args) = args.split_at(2 * pairs);
