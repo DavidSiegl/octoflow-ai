@@ -207,10 +207,11 @@ impl Workflow<'_> {
     }
 
     /// Those of tips, last commits told's error was about, with a commit of told.made that branch still lacks
-    /// (has_all). It has them also where it has what the tip was amended to in tree, if that stands for it (stands_for)
-    /// and its files have that one's change: in the history alone it may have been taken back, as where the human made
-    /// branch again with what it had before it was gone. Where git cannot tell (has_work), the history counts. Errors:
-    /// git's.
+    /// (has_all). It has them also where it has what the tip was amended to in tree, if that stands for it
+    /// (stands_for): the commits beneath that one too (lacked), and its change in the files (has_work), as the history
+    /// may have it taken back or changed again, where the human made branch again with what it had before it was gone.
+    /// Where git cannot tell, the tip is lacked: that costs a turn, and the other way a report would stand without its
+    /// work. Errors: git's.
     fn not_taken_over(
         &self,
         tree: &str,
@@ -222,14 +223,14 @@ impl Workflow<'_> {
         let log = self.made_off_branch(tree, branch)?;
         let mut still = vec![];
         for tip in tips {
-            if self.has_all(tree, branch, told, tip, &told.made)? {
+            if self.has_all(tree, &ours, told, tip)? {
                 continue;
             }
             let amended = log.amended_to(tip);
             if amended == tip
                 || !self.stands_for(tree, &told.branch_at, amended, tip)?
                 || !self.lacked(tree, &ours, amended)?.is_empty()
-                || self.has_work(tree, &ours, amended)? == Some(false)
+                || self.has_work(tree, &ours, amended)? != Some(true)
             {
                 still.push(tip.clone());
             }
@@ -237,37 +238,67 @@ impl Workflow<'_> {
         Ok(still)
     }
 
-    /// Whether branch lacks none of commits that tip has. It has one also where a commit made on it since told's error
-    /// has the same author, date and subject, as `git cherry-pick` keeps them: a conflict resolved makes it another
-    /// change. A tip this clone no longer has counts as lacked. Errors: git's.
-    fn has_all(
-        &self,
-        tree: &str,
-        branch: &str,
-        told: &LeftOut,
-        tip: &str,
-        commits: &BTreeSet<String>,
-    ) -> Result<bool, OrchestratorError> {
+    /// Whether ours, the full ref of the run's branch, lacks none of told.made that tip has. It has one also where a
+    /// commit made on it since told's error is that one with a conflict resolved: one with the same author, date and
+    /// subject (resolved_since). An amended commit may have those of the one it replaced, so there have to be as many
+    /// as those commits of the places the error named have them that ours has no other way (own_commits). A tip this
+    /// clone no longer has counts as lacked. Errors: git's.
+    fn has_all(&self, tree: &str, ours: &str, told: &LeftOut, tip: &str) -> Result<bool, OrchestratorError> {
         if !self.host.has_commit(tree, tip)? {
             return Ok(false);
         }
-        let mut lacked = self.lacked(tree, &format!("refs/heads/{branch}"), tip)?;
-        lacked.retain(|commit| commits.contains(commit));
+        let lacked = self.lacked_of(&told.made, tree, ours, tip)?;
         // Without a commit named, git log would list HEAD's.
         if lacked.is_empty() {
             return Ok(true);
         }
-        let ids: Vec<&str> = lacked.iter().map(String::as_str).collect();
-        let since = self.authored(tree, &[&format!("{}..refs/heads/{branch}", told.branch_at)])?;
-        Ok(self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?.is_subset(&since))
+        let mut named = BTreeSet::new();
+        for at in &told.commits {
+            if self.host.has_commit(tree, at)? {
+                named.extend(self.own_commits(tree, ours, at)?);
+            }
+        }
+        named.retain(|commit| told.made.contains(commit));
+        let ids: Vec<&str> = lacked.iter().chain(&named).map(String::as_str).collect();
+        let authored = self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?;
+        let resolved = self.resolved_since(tree, ours, told)?;
+        Ok(lacked.iter().all(|commit| {
+            let alike = |other: &&String| authored.get(*other) == authored.get(commit);
+            let picks = resolved.iter().filter(|by| Some(*by) == authored.get(commit)).count();
+            picks >= named.iter().filter(alike).count().max(1)
+        }))
     }
 
-    /// The author, author's date and subject, as one line, of each commit that `git log` lists in tree for commits, its
-    /// arguments: in UTF-8, or as the commit has them where they are no text of the encoding it names. Errors: git's.
-    fn authored(&self, tree: &str, commits: &[&str]) -> Result<BTreeSet<Vec<u8>>, OrchestratorError> {
-        let args = [&LOG[..], &["--format=%an%x09%ae%x09%at%x09%s"], commits, &["--"]].concat();
+    /// What authored tells of each commit that ours, the full ref of the run's branch, has since told's error and that
+    /// may be a cherry-pick with a conflict resolved: one whose change no place that the error named has. One that such
+    /// a place has, itself or by a pick, is that commit and no other, as where the human made the run's branch again
+    /// with what it had. Nor one that may be a second pick of a commit there that the branch had a pick of when told
+    /// was. Errors: git's.
+    fn resolved_since(&self, tree: &str, ours: &str, told: &LeftOut) -> Result<Vec<Vec<u8>>, OrchestratorError> {
+        let mut since = self.authored(tree, &[&format!("{}..{ours}", told.branch_at)])?;
+        for at in &told.commits {
+            if self.host.has_commit(tree, at)? {
+                let own = self.own_commits(tree, at, ours)?;
+                let lacked = self.own_commits(tree, &told.branch_at, at)?;
+                let mut had = self.authored(tree, &[&format!("{}..{at}", told.branch_at)])?;
+                had.retain(|commit, _| !lacked.contains(commit));
+                since.retain(|commit, by| own.contains(commit) && !had.values().any(|other| other == by));
+            }
+        }
+        Ok(since.into_values().collect())
+    }
+
+    /// Each commit that `git log` lists in tree for commits, its arguments, by full id -> its author, author's date and
+    /// subject, as one line: in UTF-8, or as the commit has them where they are no text of the encoding it names.
+    /// Errors: git's.
+    fn authored(&self, tree: &str, commits: &[&str]) -> Result<BTreeMap<String, Vec<u8>>, OrchestratorError> {
+        let args = [&LOG[..], &["--format=%H %an%x09%ae%x09%at%x09%s"], commits, &["--"]].concat();
         let listed = self.host.git_verbatim(tree, &args)?;
-        Ok(listed.split(|&byte| byte == b'\n').filter(|line| !line.is_empty()).map(<[u8]>::to_vec).collect())
+        let lines = listed.split(|&byte| byte == b'\n').filter_map(|line| {
+            let end = line.iter().position(|&byte| byte == b' ')?;
+            Some((String::from_utf8_lossy(&line[..end]).into_owned(), line[end + 1..].to_vec()))
+        });
+        Ok(lines.collect())
     }
 
     /// The last quality round of fix round k whose quality file is written; WatchFix::quality_round_before when none
@@ -410,13 +441,21 @@ impl Workflow<'_> {
         let mut tips = &log.tips | &[self.head_commit(tree)?].into();
         for (at, onto) in &log.replayed {
             let ids = self.lacked_of(&log.commits, tree, onto, at)?;
-            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
             // Without a commit named, git log would list HEAD's.
             if ids.is_empty() {
                 continue;
             }
-            let replays = self.authored(tree, &[&format!("{at}..{onto}")])?;
-            if !self.authored(tree, &[&["--no-walk"], &ids[..]].concat())?.is_subset(&replays) {
+            // Where an amend kept the author, date and subject, a replay may be of the commit that was replaced.
+            let replaced: Vec<&String> =
+                log.amended.iter().filter(|(_, by)| ids.contains(*by)).map(|(at, _)| at).collect();
+            let named: Vec<&str> = ids.iter().chain(replaced.iter().copied()).map(String::as_str).collect();
+            let authored = self.authored(tree, &[&["--no-walk"], &named[..]].concat())?;
+            let replays: BTreeSet<Vec<u8>> = self.authored(tree, &[&format!("{at}..{onto}")])?.into_values().collect();
+            let replayed = |commit: &String| {
+                let by = authored.get(commit);
+                by.is_some_and(|by| replays.contains(by)) && !replaced.iter().any(|at| authored.get(*at) == by)
+            };
+            if !ids.iter().all(replayed) {
                 tips.insert(at.clone());
             }
         }
@@ -606,7 +645,13 @@ impl Workflow<'_> {
                 return Ok(vec![]);
             }
         }
-        let range = format!("{ours}...{tip}");
+        self.own_commits(tree, ours, tip)
+    }
+
+    /// The commits that tip, a commit or a full ref, has and other, another, lacks, by full id, newest first: not one
+    /// whose very change other has by a commit of its own, as after a cherry-pick without a conflict. Errors: git's.
+    fn own_commits(&self, tree: &str, other: &str, tip: &str) -> Result<Vec<String>, OrchestratorError> {
+        let range = format!("{other}...{tip}");
         let listed = self.host.git(tree, &["rev-list", "--cherry-pick", "--right-only", &range])?;
         Ok(listed.lines().map(str::to_string).collect())
     }
