@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::host::tests::{environment, host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo};
-use crate::host::{sh_over_paths, ProcessHost, Scanned};
+use crate::host::{git_status, holds_nothing, sh_over_paths, ProcessHost, Scanned};
 use crate::interrupt::Interrupt;
 use crate::origin_failure::origin_unreachable;
 use crate::test_support::TempDir;
@@ -595,6 +595,102 @@ fn a_git_that_goes_on_to_no_submodule_says_why_it_was_refused() {
     project.git(&["remote", "set-url", "origin", "/nowhere"]);
     let e = host.remote_branch_commit(clone, "main").unwrap_err().0;
     assert!(e.contains("'/nowhere' does not appear to be a git repository") && !e.contains("left out"), "{e}");
+}
+
+/// Make a clone at path in repo, without its files' contents, of a repository whose latest commit removes a file, and
+/// stage it as a submodule. A `git status` in it, for which it is left as a soft reset and a new file leave it, needs the
+/// removed file, so it fetches from origin, which is at url then.
+fn add_partial_submodule(repo: &Repo, path: &str, url: &str) {
+    let library = Repo::new(&[("l.txt", "l\n"), ("old.txt", "old\n")]);
+    library.git(&["rm", "--quiet", "old.txt"]);
+    library.commit(&[], "without old.txt");
+    library.git(&["config", "uploadpack.allowFilter", "true"]);
+    repo.git(&["clone", "--quiet", "--filter=blob:none", &format!("file://{}", library.path), path]);
+    repo.git(&["-C", path, "remote", "set-url", "origin", url]);
+    repo.git(&["-C", path, "reset", "--quiet", "--soft", "HEAD~"]);
+    put(&format!("{}/{path}/new.txt", repo.path), "new\n");
+    repo.git(&["-C", path, "add", "new.txt"]);
+    let (parent, name) = path.rsplit_once('/').unwrap_or((".", path));
+    repo.git(&["-C", parent, "add", name]);
+}
+
+/// The errors of each `git status` of the engine's in cwd.
+fn errors_of_status(repo: &Repo, cwd: &str) -> [String; 2] {
+    [git_status(&repo.host, cwd).unwrap_err().0, holds_nothing(&repo.host, cwd).unwrap_err().0]
+}
+
+/// git runs a status of its own in each submodule, by the submodule's own settings.
+#[test]
+fn a_status_is_judged_by_the_settings_of_each_submodule_it_goes_into() {
+    let refusing = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo) = refused("/nowhere");
+    repo.commit(&[("sub/b.txt", "b\n")], "a directory");
+    add_partial_submodule(&repo, "a lib", &refusing);
+    for cwd in [repo.path.clone(), format!("{}/sub", repo.path)] {
+        for e in errors_of_status(&repo, &cwd) {
+            assert_without_a_login(&e, "could not read Password", &cwd);
+        }
+    }
+    // The project is a partial clone too, whose own origin has no login.
+    repo.git(&["config", "remote.origin.promisor", "true"]);
+    for e in errors_of_status(&repo, &repo.path) {
+        assert_without_a_login(&e, "could not read Password", "a partial project");
+    }
+}
+
+#[test]
+fn a_status_is_judged_by_the_settings_of_a_submodules_submodule() {
+    let refusing = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo) = refused("/nowhere");
+    let middle = Repo::new(&[("m.txt", "m\n")]);
+    repo.git(&["clone", "--quiet", &middle.path, "middle"]);
+    add_partial_submodule(&repo, "middle/lib", &refusing);
+    repo.git(&["add", "middle"]);
+    for e in errors_of_status(&repo, &repo.path) {
+        assert_without_a_login(&e, "could not read Password", "nested");
+    }
+}
+
+/// One whose top level git gives as another directory: which submodules there are in it is not looked for.
+#[test]
+fn a_status_whose_submodule_cannot_be_looked_at_gives_that_as_the_reason() {
+    let refusing = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo) = refused("/nowhere");
+    add_partial_submodule(&repo, "lib", &refusing);
+    let elsewhere = format!("{}/elsewhere", repo.outside);
+    std::fs::create_dir(&elsewhere).unwrap();
+    put(&format!("{elsewhere}/new.txt"), "new\n");
+    repo.git(&["-C", "lib", "config", "core.worktree", &elsewhere]);
+    for e in errors_of_status(&repo, &repo.path) {
+        assert_without_a_login(&e, SUBMODULES_UNREAD, "a working tree elsewhere");
+    }
+}
+
+#[test]
+fn an_error_of_a_status_where_no_url_has_a_login_is_gits_own() {
+    let assert_gits_own = |repo: &Repo, said: &str| {
+        for e in errors_of_status(repo, &repo.path) {
+            assert!(e.contains(said) && !e.contains("left out"), "{e}");
+        }
+    };
+    let server = refusing_server();
+    let (_bin, repo) = refused("/nowhere");
+    add_partial_submodule(&repo, "lib", &format!("http://{server}/lib.git"));
+    assert_gits_own(&repo, &format!("could not read Username for 'http://{server}'"));
+    assert_gits_own(&repo, "failed in submodule lib");
+
+    // One that is not checked out, whose directory git would take for the project's, is no submodule to go into.
+    std::fs::remove_dir_all(format!("{}/lib", repo.path)).unwrap();
+    std::fs::create_dir(format!("{}/lib", repo.path)).unwrap();
+    add_partial_submodule(&repo, "other", &format!("http://{server}/other.git"));
+    assert_gits_own(&repo, "failed in submodule other");
+
+    std::fs::remove_dir_all(format!("{}/other/.git", repo.path)).unwrap();
+    put(&format!("{}/other/.git", repo.path), "gitdir: /nowhere\n");
+    assert_gits_own(&repo, "not a git repository: /nowhere");
+
+    put(&format!("{}/.git/index", repo.path), "no index");
+    assert_gits_own(&repo, "index file");
 }
 
 /// `clone --recurse-submodules` sets submodule.active in a project without a submodule too.

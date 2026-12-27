@@ -34,7 +34,8 @@ struct Hidden {
 /// proc, argv run on host, a git in cwd or a script that runs git there, with its standard error as it may be shown and
 /// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names argv as what to
 /// run by hand for the rest. A failure keeps git's words where git read its settings and origin's URLs, none that it may
-/// use has a login, and it cannot have gone on to a submodule; and where the command can have named no URL.
+/// use has a login, and it cannot have gone on to a submodule whose URLs are not looked at; and where the command can have
+/// named no URL.
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
@@ -88,7 +89,27 @@ fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Complete
 /// What not to show of a failed git, run in cwd with args; None when its words can show no login.
 fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
-    let (given, args) = args.split_at(2 * pairs);
+    let (given, command_args) = args.split_at(2 * pairs);
+    hidden_by_repository(host, cwd, given, command_args).or_else(|| match command_args {
+        ["status", ..] => hidden_by_submodules(host, cwd, args),
+        _ => None,
+    })
+}
+
+/// hidden for a failed `git status`, run in cwd with args, by the submodules of the checkout alone: git runs a status of
+/// its own in each, which reads the URLs in the submodule's settings, and shows its words among its own.
+fn hidden_by_submodules<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
+    let Ok(submodules) = submodules_checked_out(host, cwd) else {
+        return Some(Hidden { why: SUBMODULES_UNREAD, origin_shown: false });
+    };
+    let found = submodules.iter().find_map(|submodule| hidden(host, submodule, args))?;
+    // The words may be another submodule's, whose origin was not looked at.
+    Some(Hidden { origin_shown: false, ..found })
+}
+
+/// hidden for a failed git, run in cwd with the `-c <name>=<value>` pairs given and then args, by the settings of the
+/// repository cwd is in; not by the submodules a status goes into.
+fn hidden_by_repository<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str], args: &[&str]) -> Option<Hidden> {
     let command = args.first().copied().unwrap_or_default();
     let reaching = REACHING.contains(&command);
     let Ok(settings) = Settings::read(host, cwd, given) else {
@@ -168,6 +189,37 @@ fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, sent: &[&str]) -> Resul
     match host.run_verbatim(&argv, None, DEFAULT_TIMEOUT) {
         Ok(proc) if proc.stdout == b"none\n" => Ok(false),
         Ok(proc) if proc.stdout == b"some\n" => Ok(true),
+        _ => Err(Unread),
+    }
+}
+
+/// Prints the top level of each submodule that a `git status` in $1 goes into, but for those in a submodule, each ended by
+/// a NUL. Prints none where git stops before it goes into one: where it opens no working tree in $1, or cannot read its
+/// index.
+///
+/// It fails when it cannot tell, and where git gives another top level for a submodule than its directory, or opens it
+/// only when told where its repository is, as `git status` tells it: what git then says there of its settings may not be
+/// what the status went by. So each one printed is a directory below $1's top level.
+pub(super) const SUBMODULES_CHECKED_OUT: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) ||
+  { [ $? -eq 128 ]; exit; }
+cd -- "$top" || exit 1
+{ git ls-files --stage -z || [ $? -eq 128 ] || printf 'failed\0'; } | xargs -0 sh -c 'top=$1; shift
+for entry; do
+  case $entry in "160000 "*) ;; failed) exit 1 ;; *) continue ;; esac
+  path=${entry#*"$(printf "\t")"}
+  GIT_DIR=.git git -C "$path" rev-parse --git-dir > /dev/null 2>&1 || continue
+  [ "$(git -C "$path" rev-parse --show-toplevel)" = "$top/$path" ] || exit 1
+  printf "%s\0" "$top/$path"
+done' _ "$top""#;
+
+/// The top levels SUBMODULES_CHECKED_OUT prints for cwd. Unread where the look failed or ran out of time, or one is not
+/// UTF-8.
+fn submodules_checked_out<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<Vec<String>, Unread> {
+    match host.run_verbatim(&["sh", "-c", SUBMODULES_CHECKED_OUT, "_", cwd], None, DEFAULT_TIMEOUT) {
+        Ok(proc) if proc.status == 0 => {
+            let printed = String::from_utf8(proc.stdout).map_err(|_| Unread)?;
+            Ok(printed.split_terminator('\0').map(String::from).collect())
+        }
         _ => Err(Unread),
     }
 }
