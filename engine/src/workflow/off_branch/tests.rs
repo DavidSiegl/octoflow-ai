@@ -53,7 +53,8 @@ fn a_branch_only_looked_at_was_left_at_a_commit_not_made_there() {
         MadeOffBranch {
             tips: set(&[&theirs]),
             commits: BTreeSet::new(),
-            run_branch_left_at: vec![main],
+            run_branch_left_at: vec![main.clone()],
+            on_run_branch: [main].into(),
             ..Default::default()
         }
     );
