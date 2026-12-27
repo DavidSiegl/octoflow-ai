@@ -454,6 +454,17 @@ pub struct WatchFix {
     pub unknown: Object,
 }
 
+impl WatchFix {
+    /// The commits the pull request had as its head by this round: the one it answers, and what it pushed.
+    pub fn pull_request_heads(&self) -> impl Iterator<Item = &str> {
+        let pushed_at_end = match &self.ended {
+            Some(FixEnd::Pushed(commit)) => Some(commit),
+            _ => None,
+        };
+        [Some(&self.head), self.pushed.as_ref(), pushed_at_end].into_iter().flatten().map(String::as_str)
+    }
+}
+
 /// What a fix round told the human it left off the run's branch (WatchFix::left_out).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {

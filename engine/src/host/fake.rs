@@ -846,8 +846,12 @@ impl FakeState {
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
                 let named = &object[..object.len() - "^{commit}".len()];
-                let of_origin = named.strip_prefix("refs/remotes/").unwrap_or(named).starts_with("origin/");
-                let commit = if of_origin { self.upstream.as_deref().unwrap_or(BASE_COMMIT) } else { named };
+                let commit = match named.strip_prefix("refs/remotes/").unwrap_or(named).strip_prefix("origin/") {
+                    // A branch the run pushed is where that left it; any other is taken for the base.
+                    Some(b) if self.tracking.contains(b) => self.remote.get(b).map_or(BASE_COMMIT, String::as_str),
+                    Some(_) => self.upstream.as_deref().unwrap_or(BASE_COMMIT),
+                    None => named,
+                };
                 ok(&format!("{commit}\n"))
             }
             _ => unplayed(args),

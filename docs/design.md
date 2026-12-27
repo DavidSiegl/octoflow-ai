@@ -678,7 +678,12 @@ the run's branch, if it is one the run made, moved back to the head the round an
 cannot leave the branch diverged from `origin`'s; the log names the commit it was at. A worktree holding changes stays,
 since it may hold a resolution the human was sent to finish, and the branch then stays too, which the log says if it is
 not at that head; a later round resets a clean tree left at another commit to the head it answers, and stops for the
-human at one with changes.
+human at one with changes. Where the pull request's branch was rewritten since, as by an amend or a reset that was
+force-pushed, a commit the run's branch holds may be one that was taken off there. The rounds saved so far tell: a
+commit one of them answered or pushed, which the run's branch has and `origin`'s now lacks. A round that has not begun
+then starts from `origin`'s branch, the run's moved there whoever made it, and the log names the commit it was at, since
+that may hold commits of the human's too. Other commits that `origin` lacks stay on the branch, and the round's push
+takes them along.
 
 **Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or
