@@ -971,6 +971,19 @@ fn only_an_idle_claude_agent_s_log_is_read_for_its_usage_limit() {
 }
 
 #[test]
+fn a_codex_session_s_usage_is_unknown_though_its_log_is_there() {
+    let host = FakeHost::default();
+    host.state().session_logs.insert(("codex".to_string(), "s-1".to_string()), format!("{LIMIT_LINE}\n"));
+    let run = RunState::new("20260823-000000-a1b2c3", "t", "/proj");
+    let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), run.clone(), vec![]);
+
+    let usage = crate::agents::Agents::session_usage(&herdr, &run, &host, "codex", "s-1");
+
+    assert_eq!(usage.expect("session_usage"), None);
+    assert_eq!(host.state().session_logs_read, []);
+}
+
+#[test]
 fn a_claude_agent_whose_log_is_missing_or_cannot_be_read_stands_at_no_limit() {
     assert_eq!(builder_s_limit(&FakeHost::default(), "claude", Activity::Idle), LimitStanding::Clear);
 

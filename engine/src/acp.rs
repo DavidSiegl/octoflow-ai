@@ -66,7 +66,7 @@ const KILL_SETTLE_MS: u64 = if cfg!(test) { 500 } else { 2_000 };
 const SETTLE_SLICE_MS: u64 = 100;
 
 /// How long after an agent answered with a limit's error its harness may still be writing the session log's line of it,
-/// in milliseconds: Claude Code writes its log behind its answers. Tests wait less.
+/// in milliseconds: Claude Code, for one, writes its log behind its answers. Tests wait less.
 const LIMIT_LOG_MS: u64 = if cfg!(test) { 300 } else { 5_000 };
 
 /// The protocol version the engine speaks (ACP's `initialize`).

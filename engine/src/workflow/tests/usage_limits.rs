@@ -329,14 +329,24 @@ fn a_wait_s_record_goes_on_through_its_tries() {
 }
 
 #[test]
-fn a_codex_agent_s_wait_names_codex_and_when_it_is_tried_again() {
-    let (f, _) = limited(vec![no_reset()]);
-    let harnesses = [("build".to_string(), "codex".to_string())].into_iter().collect();
-    let agents = AgentSettings { harnesses, ..no_pr().agents };
+fn a_codex_agent_s_wait_names_codex_and_its_reset_or_when_it_is_tried_again() {
+    let codex = || {
+        let harnesses = [("build".to_string(), "codex".to_string())].into_iter().collect();
+        RunSettings { agents: AgentSettings { harnesses, ..no_pr().agents }, ..no_pr() }
+    };
+    for (limit, when) in [(no_reset(), "trying again at 04:05"), (resets(2 * HOUR), "resets 06:00")] {
+        let (f, _) = limited(vec![limit]);
 
-    assert_eq!(f.workflow(RunSettings { agents, ..no_pr() }).run(), verdict(APPROVE));
+        assert_eq!(f.workflow(codex()).run(), verdict(APPROVE));
 
-    assert_eq!(waits_told(&f), ["Builder is waiting on codex's usage limit, trying again at 04:05"]);
+        assert_eq!(waits_told(&f), [format!("Builder is waiting on codex's usage limit, {when}")]);
+    }
+
+    let (f, prompts) = limited(vec![resets(7 * HOUR)]);
+    let message = failure(f.workflow(codex()).run());
+    let named = "the Builder stopped at codex's usage limit, which resets at 2026-10-03 11:00, later than the 6 hours";
+    assert!(message.starts_with(named), "{message}");
+    assert_eq!(prompts.borrow().len(), 1);
 }
 
 #[test]

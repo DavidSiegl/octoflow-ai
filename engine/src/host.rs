@@ -1921,11 +1921,11 @@ pub trait Host {
         run_dirs_not_utf8_in(self, cwd, RUNS_DIR)
     }
 
-    /// The log in which the harness named name keeps a session's token usage (crate::harness::SessionLog), found in
-    /// the directory that the variable of its SessionLog::moved names here, or else in the home directory here, as it
-    /// is on disk: whole for lines None, else only its last lines lines, of which at most TAIL_MAX_BYTES
-    /// (print_unless_gone). None for a harness without one, a session id that is not a plain name, or no such file.
-    /// Both are looked in since an agent in herdr has its pane's environment, not this one.
+    /// The log the harness named name keeps of a session (crate::harness::SessionLog), found in the directory that the
+    /// variable of its SessionLog::moved names here, or else in the home directory here, as it is on disk: whole for
+    /// lines None, else only its last lines lines, of which at most TAIL_MAX_BYTES (print_unless_gone). None for a
+    /// harness without one, a session id that is not a plain name, or no such file. Both are looked in since an agent
+    /// in herdr has its pane's environment, not this one.
     fn session_log(&self, name: &str, session: &str, lines: Option<u32>) -> Result<Option<Vec<u8>>, OrchestratorError> {
         let Some(SessionLog { glob, moved, .. }) = harness(name).ok().and_then(|h| h.session_log) else {
             return Ok(None);

@@ -1628,7 +1628,7 @@ fn session_log_finds_the_file_under_home() {
     assert_eq!(host.session_log("claude", "other", None).unwrap(), None);
     assert_eq!(host.session_log("claude", "*", None).unwrap(), None);
     assert_eq!(host.session_log("claude", "", None).unwrap(), None);
-    assert_eq!(host.session_log("codex", "abc-123", None).unwrap(), None);
+    assert_eq!(host.session_log("agy", "abc-123", None).unwrap(), None);
 }
 
 #[test]
@@ -1657,6 +1657,20 @@ fn session_log_finds_claude_s_file_under_its_config_dir_else_under_home() {
     assert_eq!(log("").as_deref(), Some(&b"home\n"[..]));
     // Set for the orchestrator but not for the agent, as in a run in herdr.
     assert_eq!(log(&format!("{config}/other")).as_deref(), Some(&b"home\n"[..]));
+}
+
+#[test]
+fn session_log_finds_codex_s_file_under_its_home_else_under_home() {
+    let (home, codex_home) = (TempDir::new(), TempDir::new());
+    let rollout = "sessions/2026/12/28/rollout-2026-12-28T18-53-29-01a2bdc9-348b.jsonl";
+    put(&home.join(&format!(".codex/{rollout}")), "home\n");
+    put(&codex_home.join(rollout), "moved\n");
+    let log = |dir: &str| {
+        let env = environment(None, &[("HOME", &home.path()), ("CODEX_HOME", dir)]);
+        ProcessHost::in_environment(env.into_iter(), &Interrupt::new()).session_log("codex", "01a2bdc9-348b", None)
+    };
+    assert_eq!(log(&codex_home.path()).unwrap().as_deref(), Some(&b"moved\n"[..]));
+    assert_eq!(log("").unwrap().as_deref(), Some(&b"home\n"[..]));
 }
 
 #[test]
@@ -4302,8 +4316,12 @@ fn host_s_constants_are_what_host_json_records() {
     assert_eq!(int("SSH_ALIVE_COUNT"), process::SSH_ALIVE_COUNT as i64);
     let logs = constants.get("SESSION_LOGS").and_then(Value::as_object).unwrap();
     let ours: Vec<(&str, &str)> = logs.iter().map(|(k, v)| (k.as_str(), v.as_str().unwrap())).collect();
-    let harnesses: Vec<(&str, &str)> =
-        crate::harness::HARNESSES.iter().filter_map(|h| h.session_log.map(|log| (h.kind, log.glob))).collect();
+    // Codex's log is read for its limits since, and was for nothing when host.json was recorded.
+    let harnesses: Vec<(&str, &str)> = crate::harness::HARNESSES
+        .iter()
+        .filter(|h| h.kind != "codex")
+        .filter_map(|h| h.session_log.map(|log| (h.kind, log.glob)))
+        .collect();
     assert_eq!(ours, harnesses);
 }
 

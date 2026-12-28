@@ -194,7 +194,9 @@ impl<H: Herdr + ?Sized> Agents for H {
     ) -> Result<LimitStanding, AgentError> {
         let kind = run.harness(role);
         let h = harness(kind)?;
-        let Some(session) = run.agents.get(role).and_then(|a| a.session.as_deref()).filter(|_| h.logs_limits()) else {
+        let Some(session) =
+            run.agents.get(role).and_then(|a| a.session.as_deref()).filter(|_| h.logs_standing_limits())
+        else {
             return Ok(LimitStanding::Clear);
         };
         Ok(match activity {
@@ -249,8 +251,8 @@ impl<H: Herdr + ?Sized> Agents for H {
         kind: &str,
         session: &str,
     ) -> Result<Option<Vec<Usage>>, OrchestratorError> {
-        let Some(log) = host.session_log(kind, session, None)? else { return Ok(None) };
-        Ok(Some(harness(kind)?.session_usage(&log)))
+        let Some(h) = harness(kind).ok().filter(|h| h.logs_usage()) else { return Ok(None) };
+        Ok(host.session_log(kind, session, None)?.map(|log| h.session_usage(&log)))
     }
 
     fn waited_seconds(
