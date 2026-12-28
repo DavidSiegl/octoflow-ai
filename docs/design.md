@@ -1013,10 +1013,11 @@ there, a limit ends or stalls the turn as any other stop does.
   past: the run then tries again after 5, 10 and 20 minutes, and every 30 minutes from then on.
 - **codex's reset** is not in its log's line of the refusal, a `task_complete` with the error `usage_limit_exceeded`,
   but in the `token_count` before it, which says how much of each window of the subscription is used: the reset is that
-  of the window used up, or the later one's of two. None is known when the refused prompt logged no such count, or when
-  the limit is a workspace's credits or cap (a `rate_limit_reached_type` of `workspace_...`), which a window's reset
-  does not end. This was read in codex-cli 0.179.0's source and seen with it against a stand-in for OpenAI's server, not
-  at a real limit.
+  of the window used up, or the later one's of two. None is known when the refusal logged no such count, or when the
+  limit is a workspace's credits or cap (a `rate_limit_reached_type` of `workspace_...`), which a window's reset does
+  not end. An answer logs a count too, which may be of another limit than the one refused for; that one is told by its
+  `info`, the tokens used, which an answer changes and a refusal repeats from the count before. This was read in
+  codex-cli 0.179.0's source and seen with it against a stand-in for OpenAI's server, not at a real limit.
 - **The cap** is 6 hours a wait. A limit that resets later fails the run at once, and one still standing after 6 hours
   of tries fails it then. The error names the harness and the reset, if known. A resume continues the run in the same
   session, and one with `--role-agent ROLE=HARNESS` in another agent. In herdr the limited agent still runs in its pane

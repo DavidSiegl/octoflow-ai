@@ -470,6 +470,11 @@ fn codex_line(at: &str, payload: Value) -> String {
 /// The `token_count` codex-cli 0.179.0 logs after a refusal, but for the fields of its `rate_limits` given, which take
 /// the place of its own.
 fn windows(at: &str, fields: Value) -> String {
+    windows_after(at, Value::Null, fields)
+}
+
+/// As windows, in a session whose answers have used the tokens info tells of.
+fn windows_after(at: &str, info: Value, fields: Value) -> String {
     let mut limits = serde_json::json!({
         "limit_id": "codex", "limit_name": null,
         "primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": 1_791_003_600},
@@ -477,7 +482,7 @@ fn windows(at: &str, fields: Value) -> String {
         "credits": null, "plan_type": null, "rate_limit_reached_type": "rate_limit_reached",
     });
     limits.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-    codex_line(at, serde_json::json!({"type": "token_count", "info": null, "rate_limits": limits}))
+    codex_line(at, serde_json::json!({"type": "token_count", "info": info, "rate_limits": limits}))
 }
 
 /// The `task_complete` codex-cli 0.179.0 logs for a prompt that ended in the error named.
@@ -547,6 +552,48 @@ fn a_codex_limit_is_read_from_the_lines_of_its_own_prompt() {
     // In the millisecond the prompt was sent in, which the log cuts its times to.
     let log = [ended_in("2026-10-03T04:00:01.834Z", "usage_limit_exceeded")].join("");
     assert!(harness("codex").unwrap().rate_limit(log.as_bytes(), 1_791_000_001.834_9).is_some());
+}
+
+#[test]
+fn a_codex_limit_takes_no_reset_from_the_count_of_an_answer_before_it() {
+    let used = |tokens: i64| serde_json::json!({"total_token_usage": {"total_tokens": tokens}});
+    let count = |at: &str, tokens: i64| windows_after(at, used(tokens), serde_json::json!({}));
+    let (first, second) = ("2026-10-03T04:00:00.500Z", "2026-10-03T04:00:01.500Z");
+
+    // A refusal that says nothing of the windows, such as a compaction's, after an answer whose count may be of another
+    // limit than the one refused for.
+    assert_eq!(codex_limit(&[count(first, 10), refused()]), codex_refusal(None), "the session's first answer");
+    assert_eq!(codex_limit(&[count(first, 10), count(second, 25), refused()]), codex_refusal(None));
+
+    let its_own = codex_refusal(Some(1_791_003_600));
+    assert_eq!(codex_limit(&[count(first, 10), count(second, 10), refused()]), its_own);
+    let earlier = "2026-10-03T03:59:59.900Z";
+    assert_eq!(codex_limit(&[count(earlier, 10), count(second, 10), refused()]), its_own, "answered a prompt before");
+    let refused_before = ended_in(earlier, "usage_limit_exceeded");
+    assert_eq!(codex_limit(&[count(earlier, 10), refused_before, count(second, 10), refused()]), its_own);
+}
+
+#[test]
+fn a_codex_limit_is_read_from_the_lines_codex_wrote_at_one() {
+    // The end of the log codex-cli 0.179.0 wrote against a server that refused it, without the ids and the plan's
+    // advertisement. The prompt was sent at 2026-12-28T17:53:29Z.
+    let log = concat!(
+        r#"{"timestamp":"2026-12-28T17:53:30.213Z","ordinal":9,"type":"event_msg","payload":{"type":"token_count","#,
+        r#""info":null,"rate_limits":{"limit_id":"codex","limit_name":null,"primary":{"used_percent":100.0,"#,
+        r#""window_minutes":300,"resets_at":1798487607},"secondary":{"used_percent":41.0,"window_minutes":10080,"#,
+        r#""resets_at":1798887607},"credits":null,"individual_limit":null,"spend_control_reached":null,"#,
+        r#""plan_type":null,"rate_limit_reached_type":"rate_limit_reached"}}}"#,
+        "\n",
+        r#"{"timestamp":"2026-12-28T17:53:30.221Z","ordinal":10,"type":"event_msg","payload":{"type":"task_complete","#,
+        r#""last_agent_message":null,"error":{"message":"You’ve hit your usage limit. Try again at 8:53 PM.","#,
+        r#""codex_error_info":"usage_limit_exceeded"},"started_at":1798480409,"completed_at":1798480410,"#,
+        r#""duration_ms":229}}"#,
+        "\n",
+    );
+    let limit = harness("codex").unwrap().rate_limit(log.as_bytes(), 1_798_480_409.0);
+
+    let logged_at = 1_798_480_410_221;
+    assert_eq!(limit, Some(RateLimit { of_subscription: true, resets_at: Some(1_798_487_607), logged_at }));
 }
 
 #[test]

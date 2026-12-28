@@ -709,9 +709,15 @@ fn log_millisecond(since: f64) -> i64 {
 /// An event of a Codex session log that tells of a usage limit, as codex-cli 0.179.0 writes it.
 enum CodexEvent {
     /// `token_count`: how much of the subscription's limits is used, written after an answer, and after a refusal that
-    /// said so. The reset is that of the window used up, in seconds since the epoch, the later one's of two; None when
-    /// none is, or when it has none, or when the limit reached is not one that a window's reset ends.
-    Windows { reset: Option<i64> },
+    /// said so. The windows are those of one limit, which after an answer need not be the one its model is under.
+    Windows {
+        /// When the window used up resets, in seconds since the epoch, the later one's of two; None when none is used
+        /// up, or when it has no reset, or when the limit reached is not one that a window's reset ends.
+        reset: Option<i64>,
+        /// The tokens the session has used, as codex gives them, null before its first answer. Each answer changes
+        /// them, and a refusal does not.
+        used: Value,
+    },
     /// `task_complete` of a prompt that was refused for the subscription's usage limit.
     Refused,
 }
@@ -729,7 +735,10 @@ impl CodexEvent {
         }
         let payload = entry.get("payload")?;
         let event = match payload.get("type")?.as_str()? {
-            "token_count" => CodexEvent::Windows { reset: payload.get("rate_limits").and_then(codex_reset) },
+            "token_count" => CodexEvent::Windows {
+                reset: payload.get("rate_limits").and_then(codex_reset),
+                used: payload.get("info").cloned().unwrap_or_default(),
+            },
             "task_complete" if payload.pointer("/error/codex_error_info")? == "usage_limit_exceeded" => {
                 CodexEvent::Refused
             }
@@ -757,16 +766,24 @@ fn codex_reset(limits: &Value) -> Option<i64> {
 
 /// The last limit that log, a Codex session log, records at since or later, as Harness::rate_limit gives it.
 fn codex_rate_limit(log: &[u8], since: f64) -> Option<RateLimit> {
-    // A refusal need not say how much is used, and the count before it is then an earlier prompt's, which since cuts
-    // off: what it says may no longer hold.
-    let mut backwards = log
-        .rsplit(|b| *b == b'\n')
-        .filter_map(|line| CodexEvent::read(&String::from_utf8_lossy(line)))
-        .take_while(|(logged_at, _)| *logged_at >= log_millisecond(since));
-    let logged_at = backwards.find_map(|(at, event)| matches!(event, CodexEvent::Refused).then_some(at))?;
+    let of_prompt = |logged_at: i64| logged_at >= log_millisecond(since);
+    let mut backwards = log.rsplit(|b| *b == b'\n').filter_map(|line| CodexEvent::read(&String::from_utf8_lossy(line)));
+    let logged_at = backwards
+        .by_ref()
+        .take_while(|(at, _)| of_prompt(*at))
+        .find_map(|(at, event)| matches!(event, CodexEvent::Refused).then_some(at))?;
+
+    // A refusal need not say how much is used. The count before it is then an earlier prompt's, which may no longer
+    // hold, or an answer's, which may be of another limit.
     let resets_at = match backwards.next() {
-        Some((_, CodexEvent::Windows { reset })) => reset,
-        Some((_, CodexEvent::Refused)) | None => None,
+        Some((at, CodexEvent::Windows { reset, used })) if of_prompt(at) => {
+            let used_before = backwards.find_map(|(_, event)| match event {
+                CodexEvent::Windows { used, .. } => Some(used),
+                CodexEvent::Refused => None,
+            });
+            reset.filter(|_| used == used_before.unwrap_or_default())
+        }
+        _ => None,
     };
     Some(RateLimit { of_subscription: true, resets_at, logged_at })
 }
