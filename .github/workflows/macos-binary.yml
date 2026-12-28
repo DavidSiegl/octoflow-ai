@@ -148,13 +148,16 @@ jobs:
   # - latest.json never names an asset or a signature that is not beside it or was replaced since. So what it names
   #   goes up before it, and is replaced only while no latest.json names it.
   # - Every run signs the AppImage anew and publishes that signature, so that a dispatch repairs a bad one.
-  # - A run that builds no macOS app does not take a true macOS entry away: this job carries it over from the release's
-  #   latest.json, and only updater, with a new tarball at hand, takes it out.
+  # - A run that builds no macOS app keeps the macOS entry of the latest.json it finds: this job carries it over. Only
+  #   updater, with a new tarball at hand, takes it out.
   #
   # The two never run at once, as updater needs this one, nor do two runs for one tag (concurrency, above). A run that
   # fails or is cancelled leaves the latest.json it had got to. That is none when it stops between taking the file down
   # and putting up its replacement: here while it uploads the AppImage's signature, and at each upload of latest.json
-  # over an old one, which gh deletes first. Apps are then offered nothing, and a dispatch for the tag finishes it.
+  # over an old one, which gh deletes first. Apps are then offered nothing, and the macOS entry is lost with the file:
+  # nothing else on the release says that its tarball and .sig belong together. So the next run, a dispatch for the tag,
+  # publishes Linux alone until its macOS build is there, and a run that builds no macOS app leaves it at that, even
+  # where the release's macOS files are still good; the next one that builds it puts macOS back.
   updater-linux:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
