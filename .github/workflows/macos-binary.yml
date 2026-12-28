@@ -1,9 +1,10 @@
 # Jenkins tests, builds and releases; it has no macOS machine, so this builds the macOS binary and the desktop app
 # around it, and publishes the desktop app's update manifest. For a release Jenkins has published, or a dispatch for an
-# existing one, it adds to that release the macOS binary and .dmg (upload), then the updater's assets: the macOS app
-# as a tarball, a signature for it and for Jenkins's AppImage, and last latest.json, which names them (updater). It
-# never creates a release or a tag: gh release upload fails if the release is missing. For a pull request that touches
-# what goes into them, it only builds them, so that a change breaking the macOS build fails before it merges.
+# existing one, it adds to that release a signature for Jenkins's AppImage and a latest.json that names the AppImage
+# alone, without waiting for a macOS machine (updater-linux); the macOS binary and .dmg (upload); then the macOS app as
+# a tarball, its signature, and a latest.json that names both (updater). It never creates a release or a tag: gh release
+# upload fails if the release is missing. For a pull request that touches what goes into the macOS files, it only builds
+# them, so that a change breaking the macOS build fails before it merges.
 name: "Release: macOS build and updater manifest"
 
 on:
@@ -28,8 +29,8 @@ on:
       - ci/release-version.sh
       - .github/workflows/macos-binary.yml
 
-# Each job asks for what it needs: only upload and updater, which run no code of a pull request, may write to releases,
-# and only updater holds the updater's signing key, as the secrets of the release environment.
+# Each job asks for what it needs: only upload, updater-linux and updater, which run no code of a pull request, may
+# write to releases, and only the last two hold the updater's signing key, as the secrets of the release environment.
 permissions: {}
 
 env:
@@ -140,20 +141,26 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: gh release upload "$TAG" dist/* --clobber
 
-  # The desktop app's update: signs the macOS app's tarball and the AppImage Jenkins released, and publishes them with
-  # latest.json, which the desktop app reads from the Latest release to find a newer version. A release has a
-  # latest.json only while it names the assets and signatures beside it: a re-run takes the old one down before it
-  # replaces the tarball, which a rebuild changes, and puts the new one up in the job's last step. So a run that fails
-  # leaves the release with no latest.json, or with the one before it while that still names what is there (a re-run
-  # that failed before the take-down), never one naming a replaced tarball: apps offer nothing of it rather than half.
-  # A dispatch for the tag finishes it, replacing what a failed run uploaded.
-  updater:
-    needs: upload
+  # The desktop app's update, in two jobs: this one publishes it for Linux without waiting for the macOS build, which
+  # may fail or find no runner; updater, after it, for both platforms. Each signs what it adds and publishes it with
+  # latest.json, which the desktop app reads from the Latest release to find a newer version. What both keep true:
+  #
+  # - latest.json never names an asset or a signature that is not beside it or was replaced since. So what it names
+  #   goes up before it, and is replaced only while no latest.json names it.
+  # - Once a release has a latest.json, it names the AppImage by the AppImage.sig beside it. So neither job replaces
+  #   that signature then: this one has nothing left to do, whether latest.json names macOS too or not, and updater
+  #   takes the signature from the release.
+  #
+  # The two never run at once, as updater needs this one, nor do two runs for one tag (concurrency, above). A failed or
+  # cancelled run leaves the latest.json it had got to, for Linux alone or for both, except that gh deletes an asset
+  # before it uploads its replacement: a latest.json whose own upload fails leaves none, and apps are offered nothing. A
+  # dispatch for the tag finishes such a release.
+  updater-linux:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The only job with the release environment's secrets, TAURI_SIGNING_PRIVATE_KEY and its password; the
-    # environment deploys only from main and v* tags, so no pull request's run can use it.
+    # The secrets of the release environment, TAURI_SIGNING_PRIVATE_KEY and its password, which only this job and
+    # updater have; the environment deploys only from main and v* tags, so no pull request's run can use it.
     environment: release
     permissions:
       contents: write
@@ -176,6 +183,64 @@ jobs:
       - working-directory: ui
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Download the release's AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --pattern octoflow-desktop-linux-x86_64.AppImage --dir dist
+
+      # tauri signer sign writes FILE.sig beside the file. --app-version puts version:<the tag without v> in its
+      # trusted comment, which the signature covers: the app refuses a signature whose version is not latest.json's
+      # (requireSignedVersion), so a rewritten latest.json cannot pair a new version with an older signed build.
+      - name: Sign the AppImage
+        working-directory: ui
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >-
+          npx --no-install tauri signer sign --app-version "${TAG#v}"
+          ../dist/octoflow-desktop-linux-x86_64.AppImage
+
+      - name: Publish the update for Linux, unless the release has a latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Read first, so that a failed read fails the step rather than looking like no latest.json.
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qxF latest.json <<<"$assets"; then
+            echo "$TAG has a latest.json, which names the AppImage already"
+            exit 0
+          fi
+          gh release view "$TAG" --json body --jq .body > notes.md
+          ci/updater-manifest.sh "$TAG" notes.md dist/octoflow-desktop-linux-x86_64.AppImage.sig > latest.json
+          gh release upload "$TAG" --clobber dist/octoflow-desktop-linux-x86_64.AppImage.sig
+          gh release upload "$TAG" --clobber latest.json
+
+  # The update for both platforms: see updater-linux. A rebuild changes the macOS tarball, so a latest.json that names
+  # it is put back to Linux alone before the tarball is replaced.
+  updater:
+    needs: [upload, updater-linux]
+    # Also when updater-linux failed: this job then signs and publishes the Linux part itself.
+    if: ${{ !cancelled() && needs.upload.result == 'success' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The environment, the token and the steps up to the downloads are updater-linux's, for the reasons given there.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - working-directory: ui
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-updater
@@ -186,9 +251,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release download "$TAG" --pattern octoflow-desktop-linux-x86_64.AppImage --dir dist
 
-      # tauri signer sign writes FILE.sig beside each file. --app-version puts version:<the tag without v> in its
-      # trusted comment, which the signature covers: the app refuses a signature whose version is not latest.json's
-      # (requireSignedVersion), so a rewritten latest.json cannot pair a new version with an older signed build.
+      # As updater-linux signs. The AppImage's signature is for a release without a latest.json; the next step replaces
+      # it with the release's own otherwise.
       - name: Sign the updates
         working-directory: ui
         env:
@@ -199,34 +263,38 @@ jobs:
             npx --no-install tauri signer sign --app-version "${TAG#v}" "../dist/$file"
           done
 
-      # A re-run's: see the job's comment. gh release delete-asset fails on an asset that is not there.
-      - name: Take down the release's latest.json
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Read first, so that a failed read fails the step rather than looking like no latest.json.
-          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
-          if grep -qx latest.json <<<"$assets"; then
-            gh release delete-asset "$TAG" latest.json --yes
-          fi
-
-      - name: Upload the updates and their signatures
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          gh release upload "$TAG" --clobber dist/octoflow-desktop-macos-arm64.app.tar.gz
-          dist/octoflow-desktop-macos-arm64.app.tar.gz.sig dist/octoflow-desktop-linux-x86_64.AppImage.sig
-
-      - name: Write latest.json
+      # Leaves dist/ with the AppImage's signature that is on the release, and notes.md with the release's notes.
+      - name: Bring the release to a latest.json for Linux alone
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view "$TAG" --json body --jq .body > notes.md
-          ci/updater-manifest.sh "$TAG" notes.md dist/octoflow-desktop-linux-x86_64.AppImage.sig \
-            dist/octoflow-desktop-macos-arm64.app.tar.gz.sig > latest.json
+          # Read first, so that a failed read fails the step rather than looking like no latest.json.
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qxF latest.json <<<"$assets"; then
+            gh release download "$TAG" --clobber --dir dist \
+              --pattern octoflow-desktop-linux-x86_64.AppImage.sig --pattern latest.json
+            if ! grep -qF '"darwin-aarch64"' dist/latest.json; then
+              exit 0
+            fi
+          else
+            gh release upload "$TAG" --clobber dist/octoflow-desktop-linux-x86_64.AppImage.sig
+          fi
+          ci/updater-manifest.sh "$TAG" notes.md dist/octoflow-desktop-linux-x86_64.AppImage.sig > latest.json
+          gh release upload "$TAG" --clobber latest.json
 
-      # Last: see the job's comment.
-      - name: Upload latest.json
+      - name: Upload the macOS update and its signature
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" --clobber latest.json
+        run: >-
+          gh release upload "$TAG" --clobber dist/octoflow-desktop-macos-arm64.app.tar.gz
+          dist/octoflow-desktop-macos-arm64.app.tar.gz.sig
+
+      # Last: see updater-linux.
+      - name: Publish the latest.json for both
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ci/updater-manifest.sh "$TAG" notes.md dist/octoflow-desktop-linux-x86_64.AppImage.sig \
+            dist/octoflow-desktop-macos-arm64.app.tar.gz.sig > latest.json
+          gh release upload "$TAG" --clobber latest.json
