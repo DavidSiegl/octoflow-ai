@@ -1621,9 +1621,10 @@ impl<'a> Workflow<'a> {
     /// is merged first (merge_moved_base); where it conflicts, branch is pushed without it. base is the run's base
     /// commit.
     ///
-    /// Errors, nothing pushed: a secret in the commits beyond base; origin's branch is where a push over it is refused
-    /// (commit_to_publish_over); the merge fails without a conflict; the push fails (push_branch). Or saving fails,
-    /// which can be after the push.
+    /// Errors, nothing pushed: origin cannot be reached, or its URLs are not the run's; a secret in the commits beyond
+    /// base, or a scan that cannot judge; origin's branch is where a push over it is refused (commit_to_publish_over);
+    /// the merge fails without a conflict. Errors after which origin, or one of its push URLs, may have the commit all
+    /// the same, with published_commit not saved: git's push fails (push_branch), or saving does.
     fn push_to_publish(&mut self, wd: &str, branch: &str, base: &str, into: Option<&str>) -> Outcome<()> {
         let leaks = self.state.leaks_path("publish");
         let published = self.published()?;
