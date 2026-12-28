@@ -125,8 +125,8 @@ Then `walk` takes the steps in order, in `work_dir`:
 - `quality`, after each turn of the quality-gated step when the gate is on: `quality` writes `quality-N-Q.md`.
   `judged_snapshot` commits a snapshot of the change, has gitleaks scan what it adds to the base, and has the
   local gate (`local_gate::start`) judge it; a resume judges a new snapshot. The round's quality file is the
-  gate's `quality.md`, or the engine's when the gate could not judge the change or a secret leaked. `await_job` asks
-  the job until `QUALITY_TIMEOUT`, keeping the heartbeat going, and a Ctrl-C or a failure stops the job.
+  gate's `quality.md`, or the engine's when the gate could not judge the change or gitleaks found a secret. `await_job`
+  asks the job until `QUALITY_TIMEOUT`, keeping the heartbeat going, and a Ctrl-C or a failure stops the job.
   A gate that does not pass goes back to the gated step, whose answer is `build-N-qQ.md` in the default.
 - The verdict step, the default's `review`, records `verdict`; `CHANGES_REQUESTED` goes back to its loop target in the
   next round until `max_rounds` (`RunSettings::max_rounds` for a human-paced one), resetting `quality_round`. A workflow

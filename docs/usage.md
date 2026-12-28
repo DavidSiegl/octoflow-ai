@@ -58,9 +58,10 @@ that started its first quality round, so updating octoflow updates the gate for 
 
   The scan guards against a secret committed by mistake. It does not stop an agent, or something an agent runs, that
   sets out to get a secret past it. Agents work as you: they can write to the clone the push is made from, its hooks and
-  git settings included, and one with an open shell can push by itself. Against that, use a
-  [permission mode](#harnesses) that asks before the agent runs a command, or run the agents on a machine or under a
-  login that holds nothing they must not send.
+  git settings included, and one with an open shell can push by itself. A
+  [permission mode that asks](#unattended-runs) before the agent runs a command makes that less likely, but does not
+  rule it out. Only a machine or login of the agents' own limits what can be sent: keep off it whatever they must not
+  send, and give it credentials for this repository alone.
 - For `--quality-gate local`: a project on a Linux x86_64 machine, with git 2.34+, curl, tar, setsid, ps, sha256sum
   (or shasum), gitleaks, and the test commands and linters the project's `gate.toml` runs, all on `PATH`
   ([the local gate](quality-gate.md#the-local-gate)).
