@@ -686,8 +686,13 @@ there whoever made it, and the log names the commit it was at, since that may ho
 published by a release that did not save that commit goes by its rounds alone. Other commits that `origin` lacks stay on
 the branch, and the round's push takes them along. A round's push goes through only while `origin`'s branch is at the
 head the round answers, which git checks as it pushes (`PushTo::over`, a lease), and only as a fast-forward of it, so it
-never rewrites the branch. Where someone pushed to the branch, reset it or deleted it while the round was under way,
-nothing is pushed and the run fails, its error naming both commits, and a resume drops the round as above.
+never rewrites the branch. Where someone pushed to the branch, reset it or deleted it while the round was under way, the
+round is not pushed and the run fails, its error saying where the branch is now, and a resume drops the round as above.
+A round does not start while `origin`'s branch is not at the head the look saw: the watch looks again. Where `origin`
+has several push URLs, git holds each to that commit. A round whose commit `origin` has, asked where it is fetched from,
+counts as pushed, and a mirror that was at another commit is left there, which the log says. A `publish` resumed after
+its push and before its pull request was open pushes the same way, over the commit it pushed before
+(`published_commit`), unless you took that off the run's branch too, as its error tells how to.
 
 **Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or

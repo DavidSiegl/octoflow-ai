@@ -1092,7 +1092,8 @@ pub trait Host {
     /// just before; the URLs it was asked at are what origin_urls must give in cwd once the scan is done, right before
     /// the push. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge, origin's
     /// URLs are others (OriginUrls::changed_to) or the push fails, as one that is no fast-forward does, and one of a
-    /// branch of origin's that is not at to.over; nothing is pushed then.
+    /// branch of origin's that is not at to.over; nothing is pushed then, but where origin has several push URLs those
+    /// git did not fail for have the commit.
     fn push_branch(
         &self,
         cwd: &str,

@@ -32,6 +32,8 @@ const URL: &str = "https://github.com/o/r/pull/1";
 struct OnGitHub<'h> {
     host: Unscanned<'h>,
     failing: Cell<Option<String>>,
+    /// Whether a pull request can be opened.
+    opens: bool,
 }
 
 impl Host for OnGitHub<'_> {
@@ -56,6 +58,9 @@ impl Host for OnGitHub<'_> {
         body: &str,
         draft: bool,
     ) -> Result<String, OrchestratorError> {
+        if !self.opens {
+            return Err(OrchestratorError("gh pr create did not answer".into()));
+        }
         self.host.create_pr(cwd, base, head, title, body, draft)
     }
 
@@ -74,7 +79,7 @@ impl Host for OnGitHub<'_> {
 
 /// How a run ended.
 pub(super) struct Ended {
-    outcome: Result<Option<String>, Stopped>,
+    pub(super) outcome: Result<Option<String>, Stopped>,
     pub(super) state: RunState,
     /// What the human was told.
     pub(super) told: Vec<String>,
@@ -83,6 +88,11 @@ pub(super) struct Ended {
 /// Run state in repo's checkout to its end, its roles played by script, its pull request's failing head being failing;
 /// empty for a pull request that cannot be read.
 pub(super) fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -> Ended {
+    run_where(repo, state, script, failing, true)
+}
+
+/// run, where a pull request can be opened only if opens.
+pub(super) fn run_where(repo: &Repo, state: RunState, script: Script, failing: &str, opens: bool) -> Ended {
     let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
     let told = Told::default();
     let path = format!("{}/state.json", state.dir());
@@ -90,6 +100,7 @@ pub(super) fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -
         host: &OnGitHub {
             host: Unscanned(&repo.host),
             failing: Cell::new(Some(failing.to_string()).filter(|head| !head.is_empty())),
+            opens,
         },
         agents: &herdr,
         clocks: &FakeClock::default(),

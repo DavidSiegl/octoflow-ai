@@ -1616,8 +1616,15 @@ impl<'a> Workflow<'a> {
                 // what conflicts.
                 self.merge_moved_base(&wd, &branch, base_branch)?;
             }
-            // Saved with what follows: a resume from before that pushes again, and takes the commit anew.
-            self.state.published_commit = Some(self.push_branch(&wd, &base, &leaks, None)?);
+            // An earlier orchestrator may have pushed already and stopped before the pull request was open. Where the
+            // human took that commit off the run's branch too, a push cannot bring it back.
+            let over = match self.state.published_commit.clone() {
+                Some(before) if self.host.is_ancestor(&wd, &before, &format!("refs/heads/{branch}"))? => Some(before),
+                _ => None,
+            };
+            self.state.published_commit = Some(self.push_branch(&wd, &base, &leaks, over.as_deref())?);
+            // Before the pull request is asked for, which can take long: a resume from there goes by it.
+            self.save()?;
             if let Some(base_branch) = into {
                 self.open_pull_request(&branch, &base, &base_branch, &title, &spec, &quality)?;
             } else {
@@ -1865,12 +1872,13 @@ impl<'a> Workflow<'a> {
 
     /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
     /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; returns the commit pushed.
-    /// leaks_path is where the scan's report goes. over is, for a fix round, the commit it answers, at which origin's
-    /// branch must still be (PushTo::over), and None for publish. A branch that is at another commit after the push is
-    /// logged, since what it got meanwhile is not on origin. A failure to track, or to read that commit, is only logged
-    /// too: origin has the branch by then. Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are
-    /// not the run's; the push fails, the error of a fix round's saying so where origin's branch is not at over any
-    /// more (if_no_longer_at).
+    /// leaks_path is where the scan's report goes. over is the commit at which origin's branch must still be
+    /// (PushTo::over): for a fix round the one it answers, for publish the one an earlier orchestrator pushed, None at
+    /// its first push. A branch that is at another commit after the push is logged, since what it got meanwhile is not
+    /// on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then; and so
+    /// is a push over a commit that failed where origin has the branch all the same (through_all_the_same).
+    /// Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are not the run's; the push fails, the
+    /// error saying where origin's branch is and what to do where that is not at over any more.
     fn push_branch(
         &self,
         wd: &str,
@@ -1881,11 +1889,10 @@ impl<'a> Workflow<'a> {
         let published = self.published()?;
         self.rewrite_on_leak(base, |host, base, branch| {
             let to = PushTo { branch, over };
-            let pushed =
-                host.push_branch(wd, &self.state.cwd, to, base, leaks_path, &published).map_err(|e| match (e, over) {
-                    (PushError::Failed(e), Some(over)) => PushError::Failed(self.if_no_longer_at(over, branch, e)),
-                    (e, _) => e,
-                })?;
+            let pushed = match (host.push_branch(wd, &self.state.cwd, to, base, leaks_path, &published), over) {
+                (Err(PushError::Failed(e)), Some(over)) => self.through_all_the_same(wd, over, branch, e)?,
+                (pushed, _) => pushed?,
+            };
             if let Err(e) = host.track_origin_branch(wd, branch) {
                 self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
             }
@@ -1900,24 +1907,63 @@ impl<'a> Workflow<'a> {
         })
     }
 
-    /// e, the error of a fix round's push of branch, followed, where origin's branch is not at head any more, the
-    /// commit the round answers, by where it is and what a resume does then. e alone where it is there still, or
-    /// origin does not tell. origin is asked only now, not before the push, which itself goes by where the branch is
-    /// (PushTo::over).
-    fn if_no_longer_at(&self, head: &str, branch: &str, e: OrchestratorError) -> OrchestratorError {
+    /// What became of the push of branch, the run's, from wd over the commit over, that failed with e: the commit
+    /// pushed where origin has it all the same, which is logged. So it is where origin has several push URLs and the
+    /// branch is at another commit at one of them, a mirror that is behind: git holds the lease against each, and
+    /// origin, asked where it is fetched from, is where the pull request is. That URL is left as it is.
+    ///
+    /// Errors: e; followed, where origin's branch is not at over any more, by where it is and what to do. origin is
+    /// asked only now, not before the push, which itself goes by where the branch is (PushTo::over).
+    fn through_all_the_same(
+        &self,
+        wd: &str,
+        over: &str,
+        branch: &str,
+        e: OrchestratorError,
+    ) -> Result<String, OrchestratorError> {
         // Tried again, an origin that cannot be reached would only hold the error up.
         if origin_unreachable(&e) {
-            return e;
+            return Err(e);
         }
         let now = match self.reaching_origin(|| self.host.remote_branch_commit(&self.state.cwd, branch)) {
-            Ok(Some(now)) if now != head => format!("at {now}"),
-            Ok(None) => "gone".to_string(),
-            _ => return e,
+            Ok(now) if now.as_deref() != Some(over) => now,
+            _ => return Err(e),
         };
-        OrchestratorError(format!(
-            "{e}\n{REMOTE}'s {branch} is no longer at {head}, the commit the fix round answers: it is {now}. {}",
-            self.what_a_resume_drops(head, branch)
-        ))
+        if let Some(now) =
+            now.as_ref().filter(|now| self.host.branch_commit(wd, branch).ok().flatten().as_ref() == Some(now))
+        {
+            self.human.log(&format!(
+                "pushed {branch}: {REMOTE} has it at {now}, but not every push URL of {REMOTE}'s took it, and those \
+                 that did not are left as they are: {e}"
+            ));
+            return Ok(now.clone());
+        }
+        let is_now = now.as_ref().map_or("gone".to_string(), |now| format!("at {now}"));
+        let (which, advice) = if self.state.phase == PUBLISH {
+            ("the commit the run pushed there before", self.how_to_publish_again(wd, over, branch, now.as_deref()))
+        } else {
+            ("the commit the fix round answers", self.what_a_resume_drops(over, branch))
+        };
+        Err(OrchestratorError(format!(
+            "{e}\n{REMOTE}'s {branch} is no longer at {over}, {which}: it is {is_now}. {advice}"
+        )))
+    }
+
+    /// What the human can do for a run that pushed over as branch, in wd, before its pull request was open, where
+    /// origin's branch is at now since, None for gone.
+    fn how_to_publish_again(&self, wd: &str, over: &str, branch: &str, now: Option<&str>) -> String {
+        let by_origins = match now {
+            Some(now) => format!(
+                "To go on from what {REMOTE} has, without what was taken off, run `git fetch {REMOTE} {}` and \
+                 `git reset --hard {now}` in {wd} and resume the run.",
+                shlex_quote(branch)
+            ),
+            None => "To leave it deleted, close the run.".to_string(),
+        };
+        format!(
+            "It was changed since, so the run does not push there again. {by_origins} To publish all the run has, set \
+             {REMOTE}'s branch back to {over} and resume the run: it stays in phase {PUBLISH}."
+        )
     }
 
     /// What a resume does to the fix round that answers head once the pull request is not open there any more
