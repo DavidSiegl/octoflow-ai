@@ -47,7 +47,7 @@ use crate::run_commands::RunCommands;
 use crate::run_worktree::{refused_worktree, run_worktree, RunWorktree, Work};
 use crate::runs::ThisMachine;
 use crate::spec_file::SpecFile;
-use crate::state::{AgentStart, PushOnly, RunState};
+use crate::state::{AgentStart, PushOnly, RunState, WatchFix};
 use crate::summary::{run_metrics, run_summary, turn_tokens};
 use crate::workflow_file::{run_pipeline, workflow_definition};
 use step_prompt::RunView;
@@ -1897,9 +1897,7 @@ impl<'a> Workflow<'a> {
             Some(now) if !host.has_commit(wd, &now)? => Some(self.fetch(branch)?),
             now => now,
         };
-        let brings_back = now.as_deref() != Some(before)
-            && host.has_commit(wd, before)?
-            && self.holds_what_was_taken_off(wd, built, before, now.as_deref())?;
+        let brings_back = self.holds_what_was_taken_off(wd, built, now.as_deref())?;
         let on_top = match &now {
             Some(now) => host.is_ancestor(wd, now, built)?,
             None => true,
@@ -1910,21 +1908,32 @@ impl<'a> Workflow<'a> {
         Err(self.not_published_over(wd, branch, built, before, now.as_deref(), brings_back))
     }
 
-    /// Whether built, a commit of the repository at wd, has a commit that before has, which publish pushed, and that
-    /// origin's branch, now at now, None for gone, has not. One that origin's base branch has does not count: the run
-    /// started from it or merged it in, and it is public there. That branch is asked for only where it matters, and
-    /// where it is gone, each counts. Errors: git's, or a fetch's.
-    fn holds_what_was_taken_off(
-        &self,
-        wd: &str,
-        built: &str,
-        before: &str,
-        now: Option<&str>,
-    ) -> Result<bool, OrchestratorError> {
+    /// Whether ours, a commit of the repository at dir that the run's branch is at, has a commit that was published and
+    /// that origin's branch, now at now, None for gone, has not: one in the history of what publish pushed
+    /// (RunState::published_commit), or of what the pull request had as its head by a fix round
+    /// (WatchFix::pull_request_heads). One that origin's base branch has does not count: the run started from it or
+    /// merged it in, and it is public there. That branch is asked for only where it matters, and where it is gone, each
+    /// counts. Of a head this clone does not have, nothing can be told. Errors: git's, or a fetch's.
+    fn holds_what_was_taken_off(&self, dir: &str, ours: &str, now: Option<&str>) -> Result<bool, OrchestratorError> {
+        let by_rounds = self.state.watch_fixes.iter().flat_map(WatchFix::pull_request_heads);
+        let heads: BTreeSet<&str> = self.state.published_commit.as_deref().into_iter().chain(by_rounds).collect();
+        let mut published = vec![];
+        for head in heads {
+            // Nothing below where origin's branch is was taken off. One pushed from elsewhere may never have been fetched,
+            // and git would fail on it.
+            if now != Some(head) && self.host.has_commit(dir, head)? {
+                published.push(head);
+            }
+        }
+        if published.is_empty() {
+            return Ok(false);
+        }
         let shares_beyond = |public: &[&str]| -> Result<bool, OrchestratorError> {
-            let count = |not: &[&str]| self.host.git(wd, &[&["rev-list", "--count", before, "--not"], not].concat());
-            // Fewer are left without those built has too.
-            Ok(count(public)? != count(&[public, &[built]].concat())?)
+            let count = |not: &[&str]| {
+                self.host.git(dir, &[&["rev-list", "--count"], published.as_slice(), &["--not"], not].concat())
+            };
+            // Fewer are left without those ours has too.
+            Ok(count(public)? != count(&[public, &[ours]].concat())?)
         };
         let public: Vec<&str> = now.into_iter().collect();
         if !shares_beyond(&public)? {
@@ -1940,7 +1949,7 @@ impl<'a> Workflow<'a> {
 
     /// The error of a publish that commit_to_publish_over refuses, with its arguments and what it found: where origin's
     /// branch is, and the ways on. After either command it names, origin's branch and the run's are at one commit, so
-    /// a resume does not refuse again.
+    /// a resume does not refuse again. git refuses the push where origin's branch is no longer where the error says.
     fn not_published_over(
         &self,
         wd: &str,
@@ -1965,8 +1974,11 @@ impl<'a> Workflow<'a> {
         };
         OrchestratorError(format!(
             "nothing was pushed: {REMOTE}'s {branch} {is_now}. The run's own {why}. {as_origins} To publish all the \
-             run's branch has all the same, run `git push --force {REMOTE} {}` in {}, which leaves out what only \
-             {REMOTE}'s has, and resume the run.",
+             run's branch has all the same, run `git push {} {REMOTE} {}` in {}, which leaves out what only {REMOTE}'s \
+             has, and resume the run. If git refuses that as stale, {REMOTE}'s has changed since: resume the run to see \
+             where it is.",
+            // An empty commit after the colon has git hold the branch to being gone.
+            shlex_quote(&format!("--force-with-lease=refs/heads/{branch}:{}", now.unwrap_or_default())),
             shlex_quote(&format!("{built}:refs/heads/{branch}")),
             self.state.cwd
         ))
