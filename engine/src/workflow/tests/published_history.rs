@@ -14,11 +14,14 @@ use super::*;
 use crate::herdr::fake::FakeHerdr;
 use crate::host::fake::FakeClock;
 use crate::host::tests::{put, read, tool, Repo};
-use crate::host::{Check, CheckOutcome, Exec, ExecError, FailedCheck, GhError, ProcessHost, WatchedPr};
+use crate::host::{
+    Check, CheckOutcome, Exec, ExecError, FailedCheck, GhError, ProcessHost, PushError, Scanned, WatchedPr,
+};
 use crate::interrupt::Interrupt;
 use crate::package_index::PackageIndexes;
 use crate::pipeline::DEFAULT_WORKFLOW;
 use crate::pypi::fake::FakePyPI;
+use crate::quality::Leak;
 use crate::state::{FixEnd, PushOnly};
 use crate::workflow::Collaborators;
 
@@ -26,11 +29,12 @@ use crate::workflow::Collaborators;
 const PLANTED_KEY: &str = concat!("AKIA", "QX3TNM7P", "ZB4RKWLE");
 const URL: &str = "https://github.com/o/r/pull/1";
 
-/// The repository's Host with its scans, but for what it asks of GitHub, where its pull request 1 is opened (Unscanned)
-/// and, at the first look of a run that watches it, has a failed check at the head that failing names. A later look,
-/// which a run comes to only once it pushed its fix, ends the run.
+/// The repository's Host, but for its scans, which are scanner's, and for what it asks of GitHub, where its pull
+/// request 1 is opened (Unscanned) and, at the first look of a run that watches it, has a failed check at the head that
+/// failing names. A later look, which a run comes to only once it pushed its fix, ends the run.
 struct OnGitHub<'h> {
     host: Unscanned<'h>,
+    scanner: &'h dyn Host,
     failing: Cell<Option<String>>,
     /// Whether a pull request can be opened.
     opens: bool,
@@ -43,6 +47,25 @@ impl Host for OnGitHub<'_> {
 
     fn exec(&self, argv: &[&str], stdin: Option<&[u8]>, timeout: u64) -> Result<Exec, ExecError> {
         self.host.exec(argv, stdin, timeout)
+    }
+
+    fn refuse_leaks(
+        &self,
+        cwd: &str,
+        commit: &str,
+        base: &str,
+        scanned: Scanned<'_>,
+        report_path: &str,
+    ) -> Result<(), PushError> {
+        self.scanner.refuse_leaks(cwd, commit, base, scanned, report_path)
+    }
+
+    fn check_gitleaks(&self, needed_for: &str) -> Result<(), OrchestratorError> {
+        self.scanner.check_gitleaks(needed_for)
+    }
+
+    fn scan_text(&self, cwd: &str, text: &str, base: &str, report_path: &str) -> Result<Vec<Leak>, OrchestratorError> {
+        self.scanner.scan_text(cwd, text, base, report_path)
     }
 
     fn github_repository(&self, origin_url: &str) -> Result<Option<String>, GhError> {
@@ -85,20 +108,29 @@ pub(super) struct Ended {
     pub(super) told: Vec<String>,
 }
 
-/// Run state in repo's checkout to its end, its roles played by script, its pull request's failing head being failing;
-/// empty for a pull request that cannot be read.
-pub(super) fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -> Ended {
-    run_where(repo, state, script, failing, true)
+/// run_scanned_by the real gitleaks, where a pull request can be opened.
+fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -> Ended {
+    run_scanned_by(&repo.host, repo, state, script, failing, true)
 }
 
-/// run, where a pull request can be opened only if opens.
-pub(super) fn run_where(repo: &Repo, state: RunState, script: Script, failing: &str, opens: bool) -> Ended {
+/// Run state in repo's checkout to its end, its roles played by script, its pull request's failing head being failing;
+/// empty for a pull request that cannot be read. The secret scans are scanner's: repo's own host's run the real
+/// gitleaks, Unscanned's find nothing and start none. A pull request can be opened only if opens.
+pub(super) fn run_scanned_by(
+    scanner: &dyn Host,
+    repo: &Repo,
+    state: RunState,
+    script: Script,
+    failing: &str,
+    opens: bool,
+) -> Ended {
     let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
     let told = Told::default();
     let path = format!("{}/state.json", state.dir());
     let with = Collaborators {
         host: &OnGitHub {
             host: Unscanned(&repo.host),
+            scanner,
             failing: Cell::new(Some(failing.to_string()).filter(|head| !head.is_empty())),
             opens,
         },
