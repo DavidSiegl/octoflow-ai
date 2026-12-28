@@ -327,20 +327,21 @@ and names the command to run by hand to see it. So does an error of the lookup o
 - where a `url.<base>.insteadOf` or `pushInsteadOf` setting has a login, whichever URL it is for, or, in a partial
   clone, the URL of another remote it fetches from;
 - for a fetch in a project that has a submodule, whose own URLs the run does not look at, or has had one in any commit of
-  the clone, for a push there when `push.recurseSubmodules` or `submodule.recurse` is set, and for the `git reset` that
-  brings a fix round's worktree to the pull request's head when `submodule.recurse` is. The same holds in a project that
-  never had one where the run cannot tell: in a clone that lacks trees, as one made with `--filter=tree:0` does, or whose
-  history is too long to search in a minute;
-- for any other git command but an `ls-remote`, as git may run a `git status` in each submodule that is
+  the clone, for a push there when `push.recurseSubmodules` or `submodule.recurse` is set, and for a `git grep`, `merge`,
+  `reset` or `switch` there when `submodule.recurse` is. The same holds in a project that never had one where the run
+  cannot tell: in a clone that lacks trees, as one made with `--filter=tree:0` does, or whose history is too long to
+  search in a minute;
+- for any git command but those above and an `ls-remote`, as git may run a `git status` in each submodule that is
   checked out: where a submodule that is a partial clone has a login in one of its own URLs or settings, or where the
-  run cannot look at a submodule;
+  run cannot look at a submodule. A `git grep`, `merge`, `reset` or `switch` counts here when `submodule.recurse` is not
+  set; a push never does;
 - for any git command where git's settings cannot be read, as when the machine a run works on cannot be reached.
 
-An ssh user name without a password, as in `git@github.com`, leaves nothing out. `git@github.com` itself is among the
-words the run knows only where `origin`'s own URLs have no login and the error can be of no submodule's URL. Where git's
-settings can be read, a command other than a fetch, an `ls-remote`, a push or that reset leaves nothing out either, unless
-the clone or a submodule of it is a partial one, `transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf`
-setting has no value.
+An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where the rest is left out,
+`git@github.com` itself is shown only where `origin`'s own URLs have no login and the error can be of no submodule's URL,
+but for a submodule the run looked at and found no reason in. Where git's settings can be read, a command that may only
+run a `git status` in the submodules leaves nothing out either, unless the clone or a submodule of it is a partial one,
+`transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting has no value.
 
 ### Worktree runs
 

@@ -722,21 +722,88 @@ fn a_reset_that_may_go_into_a_submodule_of_its_commit_says_so_in_place_of_gits_w
     reset().unwrap();
 }
 
-/// Its origin has a login, which a reset that goes into no submodule does not name.
+/// A repository with a submodule at lib, whose origin is at url: a clone that lacks its files' contents, unchanged all the
+/// same, as its one file is written by hand. The library it is a clone of, too, and the TempDir that holds the
+/// repository's ssh.
+fn with_a_partial_clone_at_lib(url: &str) -> (TempDir, Repo, Repo) {
+    let library = Repo::new(&[("l.txt", "l\n")]);
+    library.git(&["config", "uploadpack.allowFilter", "true"]);
+    let (bin, repo) = refused("/nowhere");
+    let from = format!("file://{}", library.path);
+    repo.git(&["clone", "--quiet", "--no-checkout", "--filter=blob:none", &from, "lib"]);
+    repo.git(&["-C", "lib", "read-tree", "HEAD"]);
+    repo.put("lib/l.txt", "l\n");
+    repo.git(&["-C", "lib", "update-index", "--refresh"]);
+    repo.git(&["-C", "lib", "remote", "set-url", "origin", url]);
+    repo.git(&["config", "submodule.lib.active", "true"]);
+    repo.commit(&[(".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = /nowhere\n")], "a submodule");
+    (bin, repo, library)
+}
+
+/// The branch checked out has the submodule's directory and no entry of it; git tries the one of the branch it goes to
+/// before it writes the index.
 #[test]
-fn an_error_of_a_reset_that_goes_into_no_submodule_is_gits_own() {
+fn a_switch_that_may_go_into_a_submodule_of_its_commit_says_so_in_place_of_gits_words() {
+    let url = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo, library) = with_a_partial_clone_at_lib(&url);
+    // One that the clone, made before it, lacks.
+    let newer = library.commit(&[("l.txt", "m\n")], "a change");
+    repo.git(&["update-index", "--cacheinfo", "160000", &newer, "lib"]);
+    repo.git(&["commit", "--quiet", "-m", "the submodule's change"]);
+    let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.git(&["switch", "--quiet", "--create", "without"]);
+    repo.git(&["rm", "--quiet", "--cached", "lib"]);
+    repo.git(&["commit", "--quiet", "-m", "without it"]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    for args in [&["switch", "--quiet", "main"][..], &["switch", "-c", "other", &commit]] {
+        let e = repo.host.git(&repo.path, args).unwrap_err().0;
+        assert_without_a_login(&e, "could not read Password", &format!("{args:?}"));
+        assert!(e.contains(HAS_SUBMODULES), "{e}");
+        assert_eq!(repo.git(&["ls-files", "lib"]), "");
+    }
+}
+
+/// What is merged removed the submodule, so the index has none by the time the conflict in another file ends the merge.
+#[test]
+fn an_abort_of_a_merge_that_may_go_into_a_submodule_of_head_says_so_in_place_of_gits_words() {
+    let url = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo, _library) = with_a_partial_clone_at_lib(&url);
+    repo.git(&["switch", "--quiet", "--create", "upstream"]);
+    repo.git(&["rm", "--quiet", "--cached", "lib"]);
+    repo.put("a.txt", "theirs\n");
+    repo.git(&["add", "a.txt"]);
+    repo.git(&["commit", "--quiet", "-m", "without it"]);
+    let upstream = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.put("a.txt", "ours\n");
+    repo.git(&["commit", "--quiet", "-m", "ours", "a.txt"]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let e = repo.host.merge_upstream(&repo.path, "upstream", &upstream).map(|_| ()).unwrap_err().0;
+    assert!(e.contains("merge --abort"), "{e}");
+    assert_without_a_login(&e, "could not read Password", "abort");
+    assert!(e.contains(HAS_SUBMODULES), "{e}");
+}
+
+/// The project's origin has a login, which none of these names.
+#[test]
+fn an_error_of_a_git_that_goes_into_no_submodule_is_gits_own() {
     let (_bin, repo) = refused("https://user:s3-cret@h.example/r.git");
-    put(&format!("{}/.git/index.lock", repo.path), "");
     let assert_gits_own = |case: &str| {
-        let e = repo.host.git(&repo.path, &["reset", "--quiet", "--hard", "HEAD"]).unwrap_err().0;
-        assert!(e.contains("index.lock': File exists") && !e.contains("left out"), "{case}: {e}");
+        for (args, said) in [
+            (&["reset", "--quiet", "--hard", "gone"][..], "ambiguous argument 'gone'"),
+            (&["switch", "--quiet", "gone"], "invalid reference: gone"),
+            (&["switch", "-c", "main", "HEAD"], "a branch named 'main' already exists"),
+            (&["merge", "--quiet", "-m", "a message", "gone"], "gone - not something we can merge"),
+            (&["merge", "--abort"], "There is no merge to abort"),
+        ] {
+            let e = repo.host.git(&repo.path, args).unwrap_err().0;
+            assert!(e.contains(said) && !e.contains("left out"), "{case}, {args:?}: {e}");
+        }
     };
     repo.git(&["config", "submodule.recurse", "true"]);
     assert_gits_own("a project without one");
     repo.git(&["config", "--unset", "submodule.recurse"]);
-    std::fs::remove_file(format!("{}/.git/index.lock", repo.path)).unwrap();
     repo.git(&["update-index", "--add", "--cacheinfo", "160000", repo.base(), "lib"]);
-    put(&format!("{}/.git/index.lock", repo.path), "");
     assert_gits_own("without submodule.recurse");
 }
 
