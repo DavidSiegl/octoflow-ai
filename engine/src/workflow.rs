@@ -22,14 +22,15 @@ use crate::git_names::is_branch_name;
 use crate::handoff::parse_verdict;
 use crate::harness::{AgentSettings, Usage};
 use crate::host::{
-    git_status, holds_nothing, shlex_quote, tracking_ref, Host, LeaksFound, Published, PushError, Scanned, GATE_SCANS,
-    PUSH_SCANS,
+    git_status, holds_nothing, shlex_quote, tracking_ref, Host, LeaksFound, Published, PushError, PushTo, Scanned,
+    GATE_SCANS, PUSH_SCANS,
 };
 use crate::host_job::{self, StartError};
 use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
 use crate::local_gate;
+use crate::origin_failure::origin_unreachable;
 use crate::origin_urls::url_shown;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
@@ -1609,15 +1610,17 @@ impl<'a> Workflow<'a> {
             self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished(&published), &leaks)
             })?;
-            if self.state.opens_pull_request() {
+            let into = if self.state.opens_pull_request() { Some(self.base_branch()?) } else { None };
+            if let Some(base_branch) = &into {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
                 // what conflicts.
-                let base_branch = self.base_branch()?;
-                self.merge_moved_base(&wd, &branch, &base_branch)?;
-                self.push_branch(&wd, &base, &leaks)?;
+                self.merge_moved_base(&wd, &branch, base_branch)?;
+            }
+            // Saved with what follows: a resume from before that pushes again, and takes the commit anew.
+            self.state.published_commit = Some(self.push_branch(&wd, &base, &leaks, None)?);
+            if let Some(base_branch) = into {
                 self.open_pull_request(&branch, &base, &base_branch, &title, &spec, &quality)?;
             } else {
-                self.push_branch(&wd, &base, &leaks)?;
                 self.state.push_only = Some(PushOnly::Pushed);
                 self.save()?;
                 self.human.log(&format!("pushed {branch}, without a pull request, as --no-pr asked"));
@@ -1861,14 +1864,28 @@ impl<'a> Workflow<'a> {
     }
 
     /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
-    /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; leaks_path is where the
-    /// scan's report goes. A branch that is at another commit after the push is logged, since what it got meanwhile is
-    /// not on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then.
-    /// Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are not the run's.
-    fn push_branch(&self, wd: &str, base: &str, leaks_path: &str) -> Result<(), OrchestratorError> {
+    /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; returns the commit pushed.
+    /// leaks_path is where the scan's report goes. over is, for a fix round, the commit it answers, at which origin's
+    /// branch must still be (PushTo::over), and None for publish. A branch that is at another commit after the push is
+    /// logged, since what it got meanwhile is not on origin. A failure to track, or to read that commit, is only logged
+    /// too: origin has the branch by then. Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are
+    /// not the run's; the push fails, the error of a fix round's saying so where origin's branch is not at over any
+    /// more (if_no_longer_at).
+    fn push_branch(
+        &self,
+        wd: &str,
+        base: &str,
+        leaks_path: &str,
+        over: Option<&str>,
+    ) -> Result<String, OrchestratorError> {
         let published = self.published()?;
         self.rewrite_on_leak(base, |host, base, branch| {
-            let pushed = host.push_branch(wd, &self.state.cwd, branch, base, leaks_path, &published)?;
+            let to = PushTo { branch, over };
+            let pushed =
+                host.push_branch(wd, &self.state.cwd, to, base, leaks_path, &published).map_err(|e| match (e, over) {
+                    (PushError::Failed(e), Some(over)) => PushError::Failed(self.if_no_longer_at(over, branch, e)),
+                    (e, _) => e,
+                })?;
             if let Err(e) = host.track_origin_branch(wd, branch) {
                 self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
             }
@@ -1879,25 +1896,68 @@ impl<'a> Workflow<'a> {
                 Ok(_) => {}
                 Err(e) => self.human.log(&format!("pushed {branch}, but could not read its commit after that: {e}")),
             }
-            Ok(())
+            Ok(pushed)
         })
     }
 
-    /// push(host, base, branch), a scan of the run's branch, or its push, of the commits it has beyond base: at
-    /// publish the run's base, in a fix round of the watch the head the round started from. A secret found becomes
+    /// e, the error of a fix round's push of branch, followed, where origin's branch is not at head any more, the
+    /// commit the round answers, by where it is and what a resume does then. e alone where it is there still, or
+    /// origin does not tell. origin is asked only now, not before the push, which itself goes by where the branch is
+    /// (PushTo::over).
+    fn if_no_longer_at(&self, head: &str, branch: &str, e: OrchestratorError) -> OrchestratorError {
+        // Tried again, an origin that cannot be reached would only hold the error up.
+        if origin_unreachable(&e) {
+            return e;
+        }
+        let now = match self.reaching_origin(|| self.host.remote_branch_commit(&self.state.cwd, branch)) {
+            Ok(Some(now)) if now != head => format!("at {now}"),
+            Ok(None) => "gone".to_string(),
+            _ => return e,
+        };
+        OrchestratorError(format!(
+            "{e}\n{REMOTE}'s {branch} is no longer at {head}, the commit the fix round answers: it is {now}. {}",
+            self.what_a_resume_drops(head, branch)
+        ))
+    }
+
+    /// What a resume does to the fix round that answers head once the pull request is not open there any more
+    /// (take_up_left_round, end_fix_round), and how to keep what the round committed on branch, for the human.
+    fn what_a_resume_drops(&self, head: &str, branch: &str) -> String {
+        let s = &self.state;
+        let branch_fate_told = if is_branch_of(branch, &s.run_id) {
+            format!(
+                "and, once its worktree is removed, moves {branch} back to {head}, without what the round committed. \
+                 To keep that, first give it"
+            )
+        } else {
+            format!(
+                "and leaves {branch}, which the run did not make, where it is, with what the round committed. A later \
+                 fix round may still move it; to keep what it has, first give that"
+            )
+        };
+        format!(
+            "Unless the pull request is open at {head} again, resuming the run drops the fix round {branch_fate_told} \
+             a branch of its own, with `git branch <name> {}` in {}.",
+            shlex_quote(branch),
+            s.work_dir()
+        )
+    }
+
+    /// What push(host, base, branch) gives, a scan of the run's branch, or its push, of the commits it has beyond base:
+    /// at publish the run's base, in a fix round of the watch the head the round started from. A secret found becomes
     /// the error that ends the run, still in its phase: the commit holding the secret is already on the local branch,
     /// so fixing the working tree is not enough, and the error says how to rewrite it before a resume (after_a_leak).
-    fn rewrite_on_leak(
+    fn rewrite_on_leak<T>(
         &self,
         base: &str,
-        push: impl FnOnce(&dyn Host, &str, &str) -> Result<(), PushError>,
-    ) -> Result<(), OrchestratorError> {
+        push: impl FnOnce(&dyn Host, &str, &str) -> Result<T, PushError>,
+    ) -> Result<T, OrchestratorError> {
         let s = &self.state;
         let Some(branch) = &s.branch else {
             return Err(OrchestratorError(format!("a push in phase {} before the run has a branch", s.phase)));
         };
         match push(self.host, base, branch) {
-            Ok(()) => Ok(()),
+            Ok(done) => Ok(done),
             Err(PushError::Failed(e)) => Err(e),
             Err(PushError::Leaks(leaks)) => Err(OrchestratorError(self.after_a_leak(&leaks, base, branch))),
         }
@@ -1918,23 +1978,12 @@ impl<'a> Workflow<'a> {
         let quoted = shlex_quote(branch);
         let mut told = leaks.to_string();
         if s.phase == WATCH && !below.is_empty() {
-            let branch_fate_told = if is_branch_of(branch, &s.run_id) {
-                format!(
-                    "and, once its worktree is removed, moves {branch} back to {base}, without what the round \
-                     committed. To keep that, first give it"
-                )
-            } else {
-                format!(
-                    "and leaves {branch}, which the run did not make, where it is, with what the round committed. A \
-                     later fix round may still move it; to keep what it has, first give that"
-                )
-            };
             told += &format!(
                 "\nThe fix round started on {base}, whose history has {}, and no branch or tag of {REMOTE}'s that the \
                  scan knew of has that any more: the pull request's branch was rewritten or deleted since. Revoke the \
-                 secret. Unless the pull request is open at {base} again, resuming the run drops the fix round \
-                 {branch_fate_told} a branch of its own, with `git branch <name> {quoted}` in {wd}.",
-                below.join(", ")
+                 secret. {}",
+                below.join(", "),
+                self.what_a_resume_drops(base, branch)
             );
             return told;
         }

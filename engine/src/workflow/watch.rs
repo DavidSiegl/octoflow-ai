@@ -212,9 +212,9 @@ impl<'a> Workflow<'a> {
     /// fails, writing watch-fix-<k>-<a>.md for answer a, up to max_quality_rounds analyses or until it is stuck, as
     /// in the steps; then commit what changed on top (commit_fix). All of this is done once more where a review round's
     /// report says `fixed` but the pull request's files would stay as they are (asks_again). Then scan the commits for
-    /// secrets and push them, never forced, and end the round (end_fix_round) as FixEnd::Pushed, or
-    /// FixEnd::ChangedNothing for a round that changed nothing. A review round records what it pushed
-    /// (WatchFix::pushed) instead and goes on to post its replies (post_replies), which end it.
+    /// secrets and push them, never forced, onto the head the round answers alone (PushTo::over), and end the round
+    /// (end_fix_round) as FixEnd::Pushed, or FixEnd::ChangedNothing for a round that changed nothing. A review round
+    /// records what it pushed (WatchFix::pushed) instead and goes on to post its replies (post_replies), which end it.
     ///
     /// Every part is taken again only if not done yet, by the files it left and the branch's state, so a resume
     /// finishes the round: a merge in progress is the round's, its turn owed until its report is written; a merge
@@ -229,9 +229,10 @@ impl<'a> Workflow<'a> {
     /// base, which publish may have merged in. The gate judges the change from there.
     ///
     /// Errors: gitleaks or, with the gate, its tools cannot run here; the worktree cannot be opened; gh cannot be used
-    /// for the checks or the replies (GhError::Unusable); a turn's, a quality round's or git's errors; a merge that
-    /// still holds conflict markers, and a secret in the round's commits, both left local, the error saying what to do
-    /// before a resume; post_replies'; saving fails.
+    /// for the checks or the replies (GhError::Unusable); a turn's, a quality round's or git's errors; origin's branch
+    /// no longer at the round's head, nothing pushed, after which a resume drops the round (if_no_longer_at); a merge
+    /// that still holds conflict markers, and a secret in the round's commits, both left local, the error saying what
+    /// to do before a resume; post_replies'; saving fails.
     pub(super) fn fix_round(&mut self, url: &str, threads: &[ReviewThread]) -> Outcome<()> {
         let k = self.state.watch_fixes.len();
         let fix = self.state.watch_fixes[k - 1].clone();
@@ -251,7 +252,7 @@ impl<'a> Workflow<'a> {
         let Some(at) = self.take_fix_turns(url, k, threads)? else { return Ok(()) };
         if at != fix.head {
             let (wd, leaks) = (self.state.work_dir().to_string(), self.state.leaks_path(&format!("watch-fix-{k}")));
-            self.push_branch(&wd, &fix.head, &leaks)?;
+            self.push_branch(&wd, &fix.head, &leaks, Some(&fix.head))?;
         }
         if let FixCause::Review(_) = fix.cause {
             self.state.watch_fixes[k - 1].pushed = Some(at);
@@ -723,15 +724,15 @@ impl<'a> Workflow<'a> {
     /// that the run's git steps, gate snapshots and agents all go there and the checkout stays the human's. One still
     /// there is taken as it is while its HEAD is head, the pull request's head the round answers, or holds it, as the
     /// round's own work an earlier orchestrator left; at any other commit, as an earlier round left it, it is reset to
-    /// head. Where origin's branch was rewritten since an earlier round, one that has not begun starts without what the
-    /// rewrite took off, in a worktree there or made anew (holds_what_origin_took_off). The agents are closed first
-    /// (Agents::vacate), since they ran wherever the run worked before, and opened again in the tree, once it is set up
-    /// (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator left its setup
-    /// unfinished. Errors: the run saved a worktree that is not its own, which
-    /// stays untouched (own_worktree_for); Agents::vacate's; the setup's; git's; origin cannot be reached, or its URLs
-    /// are no longer the run's (reaching_origin); a tree left at another commit that holds changes, which the error
-    /// asks the human to discard; a tree not on the run's branch, as the human may have switched it, which the error
-    /// asks them to switch back; settle_left_out's.
+    /// head. Where origin's branch was rewritten since publish or an earlier round, one that has not begun starts
+    /// without what the rewrite took off, in a worktree there or made anew (holds_what_origin_took_off). The agents are
+    /// closed first (Agents::vacate), since they ran wherever the run worked before, and opened again in the tree, once
+    /// it is set up (set_up_tree), which a tree made here is, and one still there only if an earlier orchestrator left
+    /// its setup unfinished. Errors: the run saved a worktree that is not its own, which stays untouched
+    /// (own_worktree_for); Agents::vacate's; the setup's; git's; origin cannot be reached, or its URLs are no longer
+    /// the run's (reaching_origin); a tree left at another commit that holds changes, which the error asks the human to
+    /// discard; a tree not on the run's branch, as the human may have switched it, which the error asks them to switch
+    /// back; settle_left_out's.
     pub(super) fn open_fix_tree(&mut self, head: &str) -> Outcome<()> {
         let s = &self.state;
         let cwd = s.cwd.clone();
@@ -777,15 +778,16 @@ impl<'a> Workflow<'a> {
     }
 
     /// Whether at, the commit of the run's branch in the repository at dir, still holds what origin's branch, now at
-    /// now, was rewritten to be without: a commit that was the pull request's head by a fix round of the run
-    /// (WatchFix::pull_request_heads). False once the round under way has begun, as what the branch has then is the
-    /// round's own. Errors: git's.
+    /// now, was rewritten to be without: a commit that was the pull request's head as publish pushed it
+    /// (RunState::published_commit) or by a fix round of the run (WatchFix::pull_request_heads). False once the round
+    /// under way has begun, as what the branch has then is the round's own. Errors: git's.
     fn holds_what_origin_took_off(&self, dir: &str, at: &str, now: &str) -> Outcome<bool> {
         let fixes = &self.state.watch_fixes;
         if fixes.last().is_none_or(|fix| fix.made_before.is_some()) {
             return Ok(false);
         }
-        let heads: BTreeSet<&str> = fixes.iter().flat_map(WatchFix::pull_request_heads).collect();
+        let by_rounds = fixes.iter().flat_map(WatchFix::pull_request_heads);
+        let heads: BTreeSet<&str> = self.state.published_commit.as_deref().into_iter().chain(by_rounds).collect();
         for head in heads {
             // One pushed from elsewhere may never have been fetched, and is then not in at either.
             if self.host.has_commit(dir, head)?

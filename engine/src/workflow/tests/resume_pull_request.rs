@@ -127,7 +127,7 @@ fn publish_resumed_after_the_commit_does_not_commit_again() {
 fn pull_request_to_open(title: &str, report: &str) -> Fixture {
     let mut state = approved_publish();
     state.base = Some(BASE_COMMIT.into());
-    let f = Fixture::resume(host_on("def456", BRANCH), state, vec![], &[], &[]);
+    let f = Fixture::resume(host_on(&"d".repeat(40), BRANCH), state, vec![], &[], &[]);
     f.put(&f.state.spec_path(), &format!("# {title}\n"));
     f.put(&f.state.build_path(1), report);
     f.host.state().secret_texts = vec!["AKIA-PLANTED".into()];

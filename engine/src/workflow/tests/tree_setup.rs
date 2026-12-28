@@ -263,6 +263,7 @@ fn fixing(tree: bool) -> Fixture {
         state.worktree = Some(path.clone());
         host.state().worktrees.insert(path.clone(), branch.into());
     }
+    host.state().remote.insert(state.branch.clone().unwrap(), head.into());
     let dir = state.dir();
     let f = Fixture::resume(host, state, vec![], &[], &[]);
     f.play(
