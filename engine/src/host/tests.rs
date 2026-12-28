@@ -3167,6 +3167,21 @@ fn add_branch_worktree_takes_origins_branch_whatever_else_has_its_name() {
 }
 
 #[test]
+fn a_branch_is_moved_to_the_commit_whatever_ref_is_named_by_its_id() {
+    let c = Clones::new();
+    let (commit, branch) = (c.pushed_run_branch(), "orchestrator/x-a1b2c3");
+    let git = |args: &[&str]| c.sh(&[&["git", "-C", &c.a], args].concat()).trim().to_string();
+    let other = git(&["commit-tree", "-m", "other", "-p", &commit, &format!("{commit}^{{tree}}")]);
+    git(&["update-ref", &format!("refs/tags/{commit}"), &other]);
+    git(&["switch", "--quiet", "--detach", &other]);
+    git(&["update-ref", &format!("refs/heads/{branch}"), &other]);
+
+    c.host.move_branch(&c.a, branch, &commit).unwrap();
+
+    assert_eq!(git(&["rev-parse", &format!("refs/heads/{branch}")]), commit);
+}
+
+#[test]
 fn a_merge_that_fails_without_a_conflict_raises() {
     let c = Clones::new();
     c.feature_branch();

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use super::origin_urls::ANY_SUBMODULE;
+use super::origin_urls::{ANY_SUBMODULE, SUBMODULES_CHECKED_OUT};
 use super::{
     origin_read, ChangedFile, Completed, Exec, ExecError, FailedCheck, GhError, Host, Issue, ListedIssue, Published,
     PutBack, RestoreError, ReviewThread, RunFileText, Scanned, WatchedPr, GIT_STATUS_ARGS, ORIGIN_READ,
@@ -756,6 +756,7 @@ impl FakeState {
                 return ok(&format!("{n}\n"));
             }
             ["branch", "--quiet", "--force", b, commit] | ["branch", "--quiet", "--track", b, commit] => {
+                let commit = commit.strip_suffix("^{commit}").unwrap_or(commit);
                 self.branches.insert(b.to_string(), commit.to_string());
             }
             ["for-each-ref", "--format=%(upstream:remotename) %(upstream:remoteref)", git_ref] => {
@@ -846,8 +847,12 @@ impl FakeState {
             }
             ["rev-parse", "--verify", object] if object.ends_with("^{commit}") => {
                 let named = &object[..object.len() - "^{commit}".len()];
-                let of_origin = named.strip_prefix("refs/remotes/").unwrap_or(named).starts_with("origin/");
-                let commit = if of_origin { self.upstream.as_deref().unwrap_or(BASE_COMMIT) } else { named };
+                let commit = match named.strip_prefix("refs/remotes/").unwrap_or(named).strip_prefix("origin/") {
+                    // A branch the run pushed is where that left it; any other is taken for the base.
+                    Some(b) if self.tracking.contains(b) => self.remote.get(b).map_or(BASE_COMMIT, String::as_str),
+                    Some(_) => self.upstream.as_deref().unwrap_or(BASE_COMMIT),
+                    None => named,
+                };
                 ok(&format!("{commit}\n"))
             }
             _ => unplayed(args),
@@ -1018,8 +1023,13 @@ impl Host for FakeHost {
         // Played as git: a read of origin, git in a script (Host::fetch and the ls-remotes), and the git commands
         // that read their standard input or tell what may be shown of a failure (origin_urls::hiding_logins).
         // No checkout has a submodule.
-        if let ["sh", "-c", ANY_SUBMODULE, ..] = argv {
-            return Ok(Exec { command: argv.join(" "), status: 0, stdout: b"none\n".to_vec(), stderr: vec![] });
+        let submodules = match argv {
+            ["sh", "-c", ANY_SUBMODULE, ..] => Some("none\n"),
+            ["sh", "-c", SUBMODULES_CHECKED_OUT, ..] => Some(""),
+            _ => None,
+        };
+        if let Some(printed) = submodules {
+            return Ok(Exec { command: argv.join(" "), status: 0, stdout: printed.into(), stderr: vec![] });
         }
         let git = match argv {
             ["sh", "-c", ORIGIN_READ, "_", cwd, args @ ..] => Some((*cwd, args)),
