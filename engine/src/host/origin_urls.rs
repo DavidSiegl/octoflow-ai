@@ -98,7 +98,7 @@ fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden
         return Some(Hidden { why: URLS_UNREAD, origin_shown: false });
     };
     let by_submodules = || {
-        if settings.may_go_on_to_submodules(command) {
+        if settings.may_go_on_to_submodules(args) {
             hidden_by_going_on(host, cwd, &revisions(args))
         } else if REACHING.contains(&command) {
             None
@@ -197,15 +197,21 @@ fn opens_no_repository<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
 /// of mode 160000, in the index or in a commit it works with; it needs no .gitmodules for it, and what is checked out may
 /// show nothing.
 ///
-/// It prints neither when it cannot tell, as in a clone that lacks trees, which are not fetched for it. A revision that
-/// names nothing is passed over, as no git goes anywhere by it; `--ignore-missing` stands after `--all`, so that a ref
-/// whose commit is missing still counts as one that cannot be told. An index that git cannot read is taken for an empty
-/// one, as no git goes on by it either; `git diff-tree`, which would stop at it and needs none, is given a path that has
-/// none. A merge is compared with its first parent alone: what it has from another is in a commit of that one's.
-pub(super) const ANY_SUBMODULE: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) && cd -- "$top" && shift ||
-  exit 1
+/// It prints neither when it cannot tell, as in a clone that lacks trees, which are not fetched for it, or one that
+/// lacks the commit of a ref. A revision that git resolves to no commit there is passed over, as no git goes anywhere
+/// by it. Where $1 is in no working tree, as in a bare repository or in .git, git lists the whole index there. An index
+/// that git cannot read is taken for an empty one, as no git goes on by it either; `git diff-tree`, which would stop at
+/// it and needs none, is given a path that has none. A merge is compared with its first parent alone: what it has from
+/// another is in a commit of that one's.
+pub(super) const ANY_SUBMODULE: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) ||
+  { [ $? -eq 128 ] && top=$1; } || exit 1
+cd -- "$top" && shift || exit 1
 export GIT_NO_LAZY_FETCH=1
-commits=$(git rev-list --all --ignore-missing "$@" --) || exit 1
+for name; do
+  shift
+  id=$(git rev-parse --verify --quiet "$name^{commit}" 2>/dev/null) && set -- "$@" "$id"
+done
+commits=$(git rev-list --all "$@" --) || exit 1
 found=$({ { git ls-files --stage || [ $? -eq 128 ]; } && printf '%s\n' "$commits" |
   GIT_INDEX_FILE=/nonexistent/index git diff-tree --stdin --no-commit-id --root -r --raw --no-renames \
     --diff-merges=first-parent --ignore-submodules=none || echo failed
@@ -255,12 +261,16 @@ fn submodules_checked_out<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<Vec<S
 }
 
 /// What in args, a git command and its own, may name a commit, each without what git may have around a name: both ends of
-/// a range, the source of a refspec, the commit of `<commit>^{tree}` or `<commit>:<path>`. What an option holds is not
-/// among them, and some of them name nothing, as the words of a message do. Each names a commit to look at, and none one
-/// to leave out, as `^<commit>` and `<commit>..` do for `git rev-list`.
+/// a range, the source of a refspec, the commit of `<commit>^{tree}` or `<commit>:<path>`. No option is among them, nor
+/// the message after a `-m` or a path after `--`; the rest may name nothing, as the command itself does. Each names a
+/// commit to look at, and none one to leave out, as `^<commit>` and `<commit>..` do for `git rev-list`.
 fn revisions<'a>(args: &[&'a str]) -> Vec<&'a str> {
-    let names = args.iter().flat_map(|arg| arg.split("..")).flat_map(|end| end.split(['^', ':']));
-    names.map(|name| name.trim_start_matches('.')).filter(|name| !name.is_empty() && !name.starts_with('-')).collect()
+    let before = std::iter::once(&"").chain(args);
+    let own = args.iter().zip(before).take_while(|(arg, _)| **arg != "--");
+    let operands = own.filter(|(arg, before)| !arg.starts_with('-') && **before != "-m").map(|(arg, _)| arg);
+    let names = operands.flat_map(|arg| arg.split("..")).flat_map(|end| end.split(['^', ':']));
+    // A `.` is left of `...`, a `+` stands before a refspec that forces.
+    names.map(|name| name.trim_start_matches(['.', '+'])).filter(|name| !name.is_empty()).collect()
 }
 
 /// That git did not tell what was asked of it.
@@ -301,16 +311,19 @@ impl Settings {
         self.rewrites().any(|(_, start)| start.is_none())
     }
 
-    /// Whether git's command may go on to the submodules of a project that has some, also to one that is not in the index
-    /// or not checked out. A fetch may, though fetch.recurseSubmodules may tell it not to, and a merge, which compares the
-    /// commits that both sides have of a submodule. Any other may, but for `ls-remote`, where a setting that can tell it
+    /// Whether git, given args, a command and its own, may go on to the submodules of a project that has some, also to one
+    /// that is not in the index or not checked out. A fetch may, though fetch.recurseSubmodules may tell it not to, and
+    /// whatever merges, as it compares the commits that both sides have of a submodule: `merge`, `merge-tree`, and a `log`
+    /// that merges again to show what a merge changed. Any other may, but for `ls-remote`, where a setting that can tell it
     /// to is there, at any value. A fetch or a push that stops before it reaches a remote (stop_every_git) does not.
-    fn may_go_on_to_submodules(&self, command: &str) -> bool {
+    /// A diff's patch would by diff.submodule, which git_diff overrides.
+    fn may_go_on_to_submodules(&self, args: &[&str]) -> bool {
         let set = |sought: &str| self.0.iter().any(|(name, _)| name == sought);
-        match command {
+        match args.first().copied().unwrap_or_default() {
             "ls-remote" => false,
             "fetch" | "push" if self.stop_every_git() => false,
-            "fetch" | "merge" => true,
+            "fetch" | "merge" | "merge-tree" => true,
+            "log" if args.contains(&"--diff-merges=remerge") => true,
             "push" if set("push.recursesubmodules") => true,
             _ => set("submodule.recurse"),
         }

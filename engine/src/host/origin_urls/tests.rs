@@ -8,7 +8,9 @@ use super::*;
 use crate::host::tests::{
     commit_partial_submodule, environment, host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo,
 };
-use crate::host::{git_diff, git_status, holds_nothing, sh_over_paths, working_tree, ProcessHost, Scanned};
+use crate::host::{
+    conflicting_files, git_diff, git_status, holds_nothing, sh_over_paths, working_tree, GhError, ProcessHost, Scanned,
+};
 use crate::interrupt::Interrupt;
 use crate::origin_failure::origin_unreachable;
 use crate::test_support::TempDir;
@@ -542,6 +544,11 @@ fn a_submodule_is_found_wherever_the_clone_has_one() {
         Ok(true),
         "in the index, seen from a subdirectory"
     );
+    assert_eq!(
+        has_submodules(&repo.host, &format!("{}/.git", repo.path), &[]),
+        Ok(true),
+        "in the index, seen from .git"
+    );
 
     let repo = new();
     repo.git(&["switch", "--quiet", "--orphan", "other"]);
@@ -549,6 +556,9 @@ fn a_submodule_is_found_wherever_the_clone_has_one() {
     commit(&repo, "the first");
     repo.git(&["switch", "--quiet", "main"]);
     assert_eq!(has_submodules(&repo.host, &repo.path, &[]), Ok(true), "in a first commit");
+    let bare = format!("{}/bare.git", repo.outside);
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &bare]);
+    assert_eq!(has_submodules(&repo.host, &bare, &[]), Ok(true), "in a bare repository");
 
     let repo = new();
     repo.git(&["switch", "--quiet", "--create", "other"]);
@@ -573,8 +583,12 @@ fn what_a_command_names_is_looked_at_whole() {
     repo.git(&["read-tree", "HEAD"]);
     let c = with_one.trim();
     let named = |arg: &str| has_submodules(&repo.host, &repo.path, &revisions(&["a-command", "--option", arg]));
-    for arg in ["HEAD", "a message: it..", "--", "[", "gone:lib", &format!("--with={c}")] {
+    let (with, with_two) = (format!("--with={c}"), format!("--with=HEAD:{c}"));
+    for arg in ["HEAD", "a message: it..", "--", "[", "gone:lib", "main@{u}", "main@{99}", &with, &with_two] {
         assert_eq!(named(arg), Ok(false), "{arg}");
+    }
+    for args in [["commit", "-m", c], ["diff", "--", c]] {
+        assert_eq!(has_submodules(&repo.host, &repo.path, &revisions(&args)), Ok(false), "{args:?}");
     }
     for arg in [
         c,
@@ -583,6 +597,7 @@ fn what_a_command_names_is_looked_at_whole() {
         &format!("^{c}"),
         &format!("{c}^!"),
         &format!("{c}^{{commit}}:refs/heads/x"),
+        &format!("+{c}:refs/heads/x"),
         &format!("{c}:a.txt"),
     ] {
         assert_eq!(named(arg), Ok(true), "{arg}");
@@ -815,26 +830,90 @@ fn commit_a_move_of_lib(repo: &Repo, library: &Repo, text: &str) {
     repo.git(&["commit", "--quiet", "-m", "the submodule's change"]);
 }
 
+/// with_a_partial_clone_at_lib's repository, without the library, where main, which is checked out, and upstream each moved
+/// the submodule to a commit that its clone lacks. Each changed another line of c.txt too, and upstream added new.txt.
+/// The submodule is not checked out.
+fn with_lib_moved_on_both_sides(url: &str) -> (TempDir, Repo) {
+    let (bin, repo, library) = with_a_partial_clone_at_lib(url);
+    repo.commit(&[("c.txt", "1\n2\n3\n4\n5\n")], "a file");
+    repo.git(&["submodule", "--quiet", "absorbgitdirs"]);
+    repo.git(&["switch", "--quiet", "--create", "upstream"]);
+    put(&format!("{}/c.txt", repo.path), "theirs\n2\n3\n4\n5\n");
+    put(&format!("{}/new.txt", repo.path), "theirs\n");
+    repo.git(&["add", "c.txt", "new.txt"]);
+    commit_a_move_of_lib(&repo, &library, "m\n");
+    repo.git(&["switch", "--quiet", "main"]);
+    put(&format!("{}/c.txt", repo.path), "1\n2\n3\n4\nours\n");
+    repo.git(&["add", "c.txt"]);
+    commit_a_move_of_lib(&repo, &library, "n\n");
+    std::fs::remove_dir_all(format!("{}/lib", repo.path)).unwrap();
+    std::fs::create_dir(format!("{}/lib", repo.path)).unwrap();
+    (bin, repo)
+}
+
+/// Delete the object that name, as `<commit>:<path>`, names in repo, so that a git that reads it fails.
+fn lose(repo: &Repo, name: &str) {
+    let id = repo.git(&["rev-parse", name]);
+    let (dir, file) = id.trim().split_at(2);
+    std::fs::remove_file(format!("{}/.git/objects/{dir}/{file}", repo.path)).unwrap();
+}
+
 /// git compares the submodule's commits of both sides in its repository, though it is not checked out and
 /// submodule.recurse is not set; an untracked file is what the merge fails by.
 #[test]
 fn a_merge_that_may_go_into_a_submodule_says_so_in_place_of_gits_words() {
     let url = format!("http://t0-ken@{}/lib.git", refusing_server());
-    let (_bin, repo, library) = with_a_partial_clone_at_lib(&url);
-    repo.git(&["submodule", "--quiet", "absorbgitdirs"]);
-    repo.git(&["switch", "--quiet", "--create", "upstream"]);
-    repo.put("new.txt", "theirs\n");
-    repo.git(&["add", "new.txt"]);
-    commit_a_move_of_lib(&repo, &library, "m\n");
-    let upstream = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
-    repo.git(&["switch", "--quiet", "main"]);
-    commit_a_move_of_lib(&repo, &library, "n\n");
-    std::fs::remove_dir_all(format!("{}/lib", repo.path)).unwrap();
-    std::fs::create_dir(format!("{}/lib", repo.path)).unwrap();
+    let (_bin, repo) = with_lib_moved_on_both_sides(&url);
+    let upstream = repo.git(&["rev-parse", "upstream"]).trim().to_string();
     repo.put("new.txt", "in the way\n");
     let e = repo.host.merge_upstream(&repo.path, "upstream", &upstream).map(|_| ()).unwrap_err().0;
     assert_without_a_login(&e, "could not read Password", "merge");
     assert!(e.contains(HAS_SUBMODULES), "{e}");
+}
+
+/// A file that git merges after the submodule is what each fails by: git's merges go through the paths from the last.
+#[test]
+fn a_merge_that_touches_no_checkout_says_so_too() {
+    let url = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo) = with_lib_moved_on_both_sides(&url);
+    let merged = repo.git(&["commit-tree", "main^{tree}", "-p", "main", "-p", "upstream", "-m", "merged"]);
+    let origin = format!("{}/origin.git", repo.outside);
+    repo.git(&["init", "--quiet", "--bare", "-b", "main", &origin]);
+    repo.git(&["remote", "set-url", "origin", &origin]);
+    repo.git(&["push", "--quiet", "--no-recurse-submodules", "origin", "main", "upstream"]);
+    lose(&repo, "upstream:c.txt");
+    let Err(GhError::Failed(e)) = conflicting_files(&repo.host, &repo.path, "main", "upstream") else {
+        panic!("the merge did not fail");
+    };
+    assert_without_a_login(&e.0, "could not read Password", "merge-tree");
+    assert!(e.0.contains("merge-tree") && e.0.contains(HAS_SUBMODULES), "{e}");
+
+    // Only in a partial clone does a scan have git merge first.
+    repo.git(&["remote", "set-url", "origin", "/nowhere"]);
+    repo.git(&["config", "remote.origin.promisor", "true"]);
+    let report = format!("{}/report.json", repo.outside);
+    let scan = repo.host.scan_secrets(&repo.path, merged.trim(), "main", Scanned::SinceBase, &report);
+    let e = scan.unwrap_err().0;
+    assert_without_a_login(&e, "could not read Password", "scan");
+    assert!(e.contains(HAS_SUBMODULES), "{e}");
+}
+
+/// The user's diff.submodule would have git look for the commits in the submodule's repository. A lost file is what the
+/// diff fails by, after that.
+#[test]
+fn a_diff_goes_into_no_submodule_whatever_the_users_settings() {
+    let url = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo) = with_lib_moved_on_both_sides(&url);
+    let diff = |paths: &[&str]| git_diff(&repo.host, &repo.path, &[&["main", "upstream", "--"], paths].concat());
+    let of_lib = diff(&["lib"]).unwrap();
+    assert!(String::from_utf8_lossy(&of_lib).contains("\n+Subproject commit "));
+    lose(&repo, "upstream:new.txt");
+    for format in ["log", "diff"] {
+        repo.git(&["config", "diff.submodule", format]);
+        assert_eq!(diff(&["lib"]).unwrap(), of_lib, "{format}");
+        let e = diff(&["lib", "new.txt"]).unwrap_err().0;
+        assert!(e.contains("unable to read") && !e.contains("t0-ken"), "{format}: {e}");
+    }
 }
 
 /// With submodule.propagateBranches git makes the branch in each submodule of the commit it starts at, too.
@@ -907,6 +986,40 @@ fn an_error_of_a_git_that_goes_into_no_submodule_is_gits_own_without_submodule_r
             (&["branch", "--quiet", "main", "HEAD"], "a branch named 'main' already exists"),
         ],
     );
+}
+
+/// Neither the words of a commit's message nor a directory without a working tree keeps the look from telling that there
+/// is no submodule.
+#[test]
+fn an_error_is_gits_own_whatever_a_message_names_and_where_nothing_is_checked_out() {
+    let (_bin, repo) = refused("https://user:s3-cret@h.example/r.git");
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let hook = format!("{}/.git/hooks/pre-commit", repo.path);
+    tool(&format!("{}/.git/hooks", repo.path), "pre-commit", "#!/bin/sh\necho 'lint failed: a' >&2\nexit 1\n");
+    repo.put("a.txt", "b\n");
+    repo.git(&["add", "a.txt"]);
+    for title in ["Show the upstream for main@{u}", "main@{99}", "HEAD@{push}"] {
+        assert_gits_own(&repo, &[(&["commit", "--quiet", "-m", title, "-m", "note"], "lint failed: a")]);
+    }
+    std::fs::remove_file(hook).unwrap();
+    assert_gits_own(&repo, &[(&["rev-parse", "--verify", "main@{99}"], "log for 'main' only has")]);
+
+    let bare = format!("{}/bare.git", repo.outside);
+    repo.git(&["clone", "--quiet", "--bare", &repo.path, &bare]);
+    repo.host.git(&bare, &["config", "submodule.recurse", "true"]).unwrap();
+    for dir in [bare, format!("{}/.git", repo.path), format!("{}/.git/refs", repo.path)] {
+        let e = repo.host.git(&dir, &["rev-parse", "--show-toplevel"]).unwrap_err().0;
+        assert!(e.contains("must be run in a work tree"), "{dir}: {e}");
+    }
+}
+
+/// With submodule.recurse set, as for every other git, but this one goes into none.
+#[test]
+fn an_error_of_ls_remote_is_gits_own_in_a_project_with_a_submodule() {
+    let (_bin, repo) = refused("/nowhere");
+    repo.git(&["update-index", "--add", "--cacheinfo", "160000", repo.base(), "lib"]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    assert_gits_own(&repo, &[(&["ls-remote", "origin"], "'/nowhere' does not appear to be a git repository")]);
 }
 
 /// A repository whose ssh is refused as `t0-kengit@github.com`, as it writes a password that ends in `git` before a host

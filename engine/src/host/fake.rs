@@ -705,7 +705,8 @@ impl FakeState {
             ["merge", ..] => return self.git_merge(cwd, args),
             // They word the message by their input, which is not modelled.
             ["fmt-merge-msg"] | ["stripspace", "--strip-comments"] => return ok("Merge of origin's branch\n"),
-            ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
+            ["-c", "core.quotePath=false", "diff", "--no-relative", "--submodule=short", "--name-only", "-z", "--diff-filter=U"] =>
+            {
                 if !self.merge_head {
                     return ok("");
                 }

@@ -2277,12 +2277,15 @@ fn clean_directories<H: Host + ?Sized>(
 
 /// `git diff args` in cwd, its output verbatim as git_verbatim gives it, whatever the user's git config and whatever
 /// directory of the repository cwd is: every path is relative to the repository's top level, a diff covers the whole
-/// repository, and a path that is not ASCII comes as its bytes rather than quoted in octal. Every `git diff` of the
-/// engine's runs through it; args are what follows `diff`. Errors: as git_verbatim's.
+/// repository, a path that is not ASCII comes as its bytes rather than quoted in octal, and a patch gives a submodule's
+/// change as the ids of its two commits. Every `git diff` of the engine's runs through it, but for
+/// staged_conflict_markers' check, which makes no patch; args are what follows `diff`. Errors: as git_verbatim's.
 pub(crate) fn git_diff<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Vec<u8>, OrchestratorError> {
     // --no-relative: under the user's diff.relative, a diff run in a subdirectory lists only that subdirectory's
     // files, named relative to it, so that a top_literal pathspec for a file elsewhere matches nothing.
-    let mut argv = vec!["-c", "core.quotePath=false", "diff", "--no-relative"];
+    // --submodule=short: under the user's diff.submodule, a patch is made in the submodule's repository, whose URLs
+    // nothing looks at (origin_urls::hiding_logins).
+    let mut argv = vec!["-c", "core.quotePath=false", "diff", "--no-relative", "--submodule=short"];
     argv.extend(args);
     host.git_verbatim(cwd, &argv)
 }
