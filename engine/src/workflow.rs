@@ -1601,26 +1601,10 @@ impl<'a> Workflow<'a> {
             let title = self.change_title(&spec);
             let quality = self.gate_evidence(self.state.round)?;
             self.commit_change(&wd, &title, &quality)?;
-            let leaks = self.state.leaks_path("publish");
             let base = self.state.base.clone();
             let base = base.ok_or_else(|| OrchestratorError("a publish before the run has a base".into()))?;
-            let published = self.published()?;
-            let built = self.commit_of(&wd, &branch)?;
-            // Scanned before the merge too, so that rewriting the run's commits never has to undo a merge.
-            self.rewrite_on_leak(&base, |host, base, _| {
-                host.refuse_leaks(&wd, &built, base, Scanned::Unpublished(&published), &leaks)
-            })?;
-            // Before the merge, so that a refusal leaves the run's branch as the human knows it.
-            let over = self.commit_to_publish_over(&wd, &branch, &built)?;
             let into = if self.state.opens_pull_request() { Some(self.base_branch()?) } else { None };
-            if let Some(base_branch) = &into {
-                // A conflict is left to the human: the branch is pushed without the merge and the pull request says
-                // what conflicts.
-                self.merge_moved_base(&wd, &branch, base_branch)?;
-            }
-            self.state.published_commit = Some(self.push_branch(&wd, &base, &leaks, over.as_deref())?);
-            // Before the pull request is asked for, which can take long: a resume from there goes by it.
-            self.save()?;
+            self.push_to_publish(&wd, &branch, &base, into.as_deref())?;
             if let Some(base_branch) = into {
                 self.open_pull_request(&branch, &base, &base_branch, &title, &spec, &quality)?;
             } else {
@@ -1630,6 +1614,32 @@ impl<'a> Workflow<'a> {
             }
         }
         Ok(self.leave_work_dir()?)
+    }
+
+    /// Push branch, the run's, whose change is committed in wd, for publish, and save the commit pushed as
+    /// RunState::published_commit. With into, the branch a pull request is to go into, that branch as origin has it now
+    /// is merged first (merge_moved_base); where it conflicts, branch is pushed without it. base is the run's base
+    /// commit.
+    ///
+    /// Errors, nothing pushed: a secret in the commits beyond base; origin's branch is where a push over it is refused
+    /// (commit_to_publish_over); the merge fails without a conflict; the push fails (push_branch). Or saving fails,
+    /// which can be after the push.
+    fn push_to_publish(&mut self, wd: &str, branch: &str, base: &str, into: Option<&str>) -> Outcome<()> {
+        let leaks = self.state.leaks_path("publish");
+        let published = self.published()?;
+        let built = self.commit_of(wd, branch)?;
+        // Scanned before the merge too, so that rewriting the run's commits never has to undo a merge.
+        self.rewrite_on_leak(base, |host, base, _| {
+            host.refuse_leaks(wd, &built, base, Scanned::Unpublished(&published), &leaks)
+        })?;
+        // Before the merge, so that a refusal leaves the run's branch as the human knows it.
+        let over = self.commit_to_publish_over(wd, branch, &built)?;
+        if let Some(base_branch) = into {
+            self.merge_moved_base(wd, branch, base_branch)?;
+        }
+        self.state.published_commit = Some(self.push_branch(wd, base, &leaks, over.as_deref())?);
+        // Before the pull request is asked for, which can take long: a resume from there goes by it.
+        self.save()
     }
 
     /// Open the pull request of branch, pushed already, into base_branch, titled title, a draft for a run that did not
