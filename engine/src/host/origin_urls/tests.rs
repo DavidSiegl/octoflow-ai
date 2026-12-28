@@ -563,6 +563,32 @@ fn a_submodule_is_found_wherever_the_clone_has_one() {
     assert_eq!(has_submodules(&repo.host, &repo.path, &[]), Ok(true), "in a merge, and in neither of its parents");
 }
 
+/// `git rev-list` would leave out what a range starts at, and all before it.
+#[test]
+fn what_a_command_names_is_looked_at_whole() {
+    let repo = Repo::new(&[("a.txt", "a\n")]);
+    repo.git(&["update-index", "--add", "--cacheinfo", "160000", repo.base(), "lib"]);
+    let tree = repo.git(&["write-tree"]);
+    let with_one = repo.git(&["commit-tree", tree.trim(), "-p", "HEAD", "-m", "a submodule"]);
+    repo.git(&["read-tree", "HEAD"]);
+    let c = with_one.trim();
+    let named = |arg: &str| has_submodules(&repo.host, &repo.path, &revisions(&["a-command", "--option", arg]));
+    for arg in ["HEAD", "a message: it..", "--", "[", "gone:lib", &format!("--with={c}")] {
+        assert_eq!(named(arg), Ok(false), "{arg}");
+    }
+    for arg in [
+        c,
+        &format!("{c}..HEAD"),
+        &format!("HEAD...{c}"),
+        &format!("^{c}"),
+        &format!("{c}^!"),
+        &format!("{c}^{{commit}}:refs/heads/x"),
+        &format!("{c}:a.txt"),
+    ] {
+        assert_eq!(named(arg), Ok(true), "{arg}");
+    }
+}
+
 /// Its trees are origin's to give, which the look does not ask, so it cannot tell.
 #[test]
 fn a_look_for_submodules_reaches_no_origin() {
@@ -746,10 +772,7 @@ fn with_a_partial_clone_at_lib(url: &str) -> (TempDir, Repo, Repo) {
 fn a_switch_that_may_go_into_a_submodule_of_its_commit_says_so_in_place_of_gits_words() {
     let url = format!("http://t0-ken@{}/lib.git", refusing_server());
     let (_bin, repo, library) = with_a_partial_clone_at_lib(&url);
-    // One that the clone, made before it, lacks.
-    let newer = library.commit(&[("l.txt", "m\n")], "a change");
-    repo.git(&["update-index", "--cacheinfo", "160000", &newer, "lib"]);
-    repo.git(&["commit", "--quiet", "-m", "the submodule's change"]);
+    commit_a_move_of_lib(&repo, &library, "m\n");
     let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
     repo.git(&["switch", "--quiet", "--create", "without"]);
     repo.git(&["rm", "--quiet", "--cached", "lib"]);
@@ -784,27 +807,106 @@ fn an_abort_of_a_merge_that_may_go_into_a_submodule_of_head_says_so_in_place_of_
     assert!(e.contains(HAS_SUBMODULES), "{e}");
 }
 
+/// Move the submodule that with_a_partial_clone_at_lib made in repo to a commit that its clone lacks, whose l.txt is text,
+/// and commit that.
+fn commit_a_move_of_lib(repo: &Repo, library: &Repo, text: &str) {
+    let newer = library.commit(&[("l.txt", text)], "a change");
+    repo.git(&["update-index", "--cacheinfo", "160000", &newer, "lib"]);
+    repo.git(&["commit", "--quiet", "-m", "the submodule's change"]);
+}
+
+/// git compares the submodule's commits of both sides in its repository, though it is not checked out and
+/// submodule.recurse is not set; an untracked file is what the merge fails by.
+#[test]
+fn a_merge_that_may_go_into_a_submodule_says_so_in_place_of_gits_words() {
+    let url = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo, library) = with_a_partial_clone_at_lib(&url);
+    repo.git(&["submodule", "--quiet", "absorbgitdirs"]);
+    repo.git(&["switch", "--quiet", "--create", "upstream"]);
+    repo.put("new.txt", "theirs\n");
+    repo.git(&["add", "new.txt"]);
+    commit_a_move_of_lib(&repo, &library, "m\n");
+    let upstream = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.git(&["switch", "--quiet", "main"]);
+    commit_a_move_of_lib(&repo, &library, "n\n");
+    std::fs::remove_dir_all(format!("{}/lib", repo.path)).unwrap();
+    std::fs::create_dir(format!("{}/lib", repo.path)).unwrap();
+    repo.put("new.txt", "in the way\n");
+    let e = repo.host.merge_upstream(&repo.path, "upstream", &upstream).map(|_| ()).unwrap_err().0;
+    assert_without_a_login(&e, "could not read Password", "merge");
+    assert!(e.contains(HAS_SUBMODULES), "{e}");
+}
+
+/// With submodule.propagateBranches git makes the branch in each submodule of the commit it starts at, too.
+#[test]
+fn a_branch_that_may_go_into_a_submodule_of_its_commit_says_so_in_place_of_gits_words() {
+    let url = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let (_bin, repo, library) = with_a_partial_clone_at_lib(&url);
+    commit_a_move_of_lib(&repo, &library, "m\n");
+    let commit = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    repo.git(&["submodule", "--quiet", "absorbgitdirs"]);
+    repo.git(&["reset", "--quiet", "--hard", repo.base()]);
+    repo.git(&["update-ref", "refs/remotes/origin/work", &commit]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    repo.git(&["config", "submodule.propagateBranches", "true"]);
+    let args = ["branch", "--quiet", "work", "refs/remotes/origin/work"];
+    let e = repo.host.git(&repo.path, &args).unwrap_err().0;
+    assert_without_a_login(&e, "could not read Password", "branch");
+    assert!(e.contains(HAS_SUBMODULES), "{e}");
+}
+
+/// Assert that the error of each git in repo, by its args, says what stands beside them, in words of git's own.
+fn assert_gits_own(repo: &Repo, cases: &[(&[&str], &str)]) {
+    for (args, said) in cases {
+        let e = repo.host.git(&repo.path, args).unwrap_err().0;
+        assert!(e.contains(said) && !e.contains("left out"), "{args:?}: {e}");
+    }
+}
+
 /// The project's origin has a login, which none of these names.
 #[test]
-fn an_error_of_a_git_that_goes_into_no_submodule_is_gits_own() {
+fn an_error_in_a_project_that_never_had_a_submodule_is_gits_own_with_submodule_recurse_set() {
     let (_bin, repo) = refused("https://user:s3-cret@h.example/r.git");
-    let assert_gits_own = |case: &str| {
-        for (args, said) in [
-            (&["reset", "--quiet", "--hard", "gone"][..], "ambiguous argument 'gone'"),
+    // The name of a directory too.
+    repo.git(&["switch", "--quiet", "--create", "docs"]);
+    repo.commit(&[("docs/d.txt", "d\n"), ("a.txt", "b\n")], "docs");
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.put("docs/mine.txt", "mine\n");
+    repo.put("a.txt", "mine\n");
+    repo.git(&["config", "submodule.recurse", "true"]);
+    assert_gits_own(
+        &repo,
+        &[
+            (&["reset", "--quiet", "--hard", "gone"], "ambiguous argument 'gone'"),
             (&["switch", "--quiet", "gone"], "invalid reference: gone"),
+            (&["switch", "--quiet", "docs"], "would be overwritten by checkout"),
             (&["switch", "-c", "main", "HEAD"], "a branch named 'main' already exists"),
             (&["merge", "--quiet", "-m", "a message", "gone"], "gone - not something we can merge"),
+            (&["merge", "--quiet", "-m", "a message", "docs"], "would be overwritten by merge"),
             (&["merge", "--abort"], "There is no merge to abort"),
-        ] {
-            let e = repo.host.git(&repo.path, args).unwrap_err().0;
-            assert!(e.contains(said) && !e.contains("left out"), "{case}, {args:?}: {e}");
-        }
-    };
-    repo.git(&["config", "submodule.recurse", "true"]);
-    assert_gits_own("a project without one");
-    repo.git(&["config", "--unset", "submodule.recurse"]);
+            (&["branch", "--quiet", "main", "docs"], "a branch named 'main' already exists"),
+            (&["rev-parse", "--verify", "gone"], "Needed a single revision"),
+        ],
+    );
+    put(&format!("{}/.git/index", repo.path), "no index");
+    assert_gits_own(
+        &repo,
+        &[(&["status"], "index file"), (&["reset", "--quiet", "--merge", "refs/heads/docs"], "index file")],
+    );
+}
+
+#[test]
+fn an_error_of_a_git_that_goes_into_no_submodule_is_gits_own_without_submodule_recurse() {
+    let (_bin, repo) = refused("https://user:s3-cret@h.example/r.git");
     repo.git(&["update-index", "--add", "--cacheinfo", "160000", repo.base(), "lib"]);
-    assert_gits_own("without submodule.recurse");
+    assert_gits_own(
+        &repo,
+        &[
+            (&["reset", "--quiet", "--hard", "gone"], "ambiguous argument 'gone'"),
+            (&["switch", "--quiet", "gone"], "invalid reference: gone"),
+            (&["branch", "--quiet", "main", "HEAD"], "a branch named 'main' already exists"),
+        ],
+    );
 }
 
 /// A repository whose ssh is refused as `t0-kengit@github.com`, as it writes a password that ends in `git` before a host
