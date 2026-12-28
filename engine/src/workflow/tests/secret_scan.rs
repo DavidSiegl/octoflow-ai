@@ -185,7 +185,8 @@ fn a_secret_on_the_branch_stops_publish_until_it_is_rewritten() {
     assert!(!calls.iter().any(|c| c[0] == "push"));
     assert!(!calls.iter().any(|c| c.starts_with(&strings(MERGE))));
     let scanned: Vec<String> = host.state().scans.iter().map(|s| s.commit.clone()).collect();
-    assert_eq!(scanned, [format!("refs/heads/{}", s.branch.as_deref().unwrap())]);
+    // By its id, as an error of publish may tell the human to push the commit scanned.
+    assert_eq!(scanned, [host.branch_commit(&s.cwd, s.branch.as_deref().unwrap()).unwrap().unwrap()]);
     // The report gitleaks wrote is the only place the secret is.
     assert!(!log_holds_the_secret(&f) && !e.contains(FAKE_TOKEN));
     assert_eq!(holding_the_secret(&f), [s.leaks_path("publish")]);

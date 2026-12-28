@@ -521,8 +521,11 @@ pub struct PushTo<'p> {
 pub enum PushError {
     /// The secret scan found secrets in what the push would publish.
     Leaks(LeaksFound),
-    /// The scan could not judge, or the push failed.
+    /// git was not asked to push: the scan could not judge, or something else had to hold first.
     Failed(OrchestratorError),
+    /// git's own push failed. origin may have the commit all the same, as where another of its push URLs failed or the
+    /// connection broke after it.
+    ByGit(OrchestratorError),
 }
 
 impl From<OrchestratorError> for PushError {
@@ -535,7 +538,7 @@ impl From<PushError> for OrchestratorError {
     fn from(e: PushError) -> OrchestratorError {
         match e {
             PushError::Leaks(leaks) => OrchestratorError(leaks.to_string()),
-            PushError::Failed(e) => e,
+            PushError::Failed(e) | PushError::ByGit(e) => e,
         }
     }
 }
@@ -1092,10 +1095,9 @@ pub trait Host {
     /// worktree of, is where a relative origin URL is resolved. published is what origin has, asked just before; the
     /// URLs it was asked at are what origin_urls must give in cwd once the scan is done, right before the push.
     ///
-    /// Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge, origin's URLs are
-    /// others (OriginUrls::changed_to) or the push fails, as one that is no fast-forward does, and one of a branch of
-    /// origin's that is not at to.over. Nothing is pushed then, but for a push git itself failed: origin may have the
-    /// commit all the same, as where another of its push URLs failed or the connection broke after it.
+    /// Errors, nothing pushed: PushError::Leaks with what the scan found; PushError::Failed when it cannot judge,
+    /// origin's URLs are others (OriginUrls::changed_to) or to.commit is not on top of to.over. PushError::ByGit when
+    /// the push fails, as one that is no fast-forward does, and one of a branch of origin's that is not at to.over.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1127,8 +1129,7 @@ pub trait Host {
         if let Some(changed) = origin.changed_to(read_origin_urls(self, cwd, checkout)?.as_ref(), cwd) {
             return Err(PushError::Failed(changed));
         }
-        git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
-        Ok(())
+        git_timed(self, cwd, &args, NETWORK_TIMEOUT).map(drop).map_err(PushError::ByGit)
     }
 
     /// Why no gitleaks that scan_secrets and scan_text can rely on runs here; None when one does. Its help, not its

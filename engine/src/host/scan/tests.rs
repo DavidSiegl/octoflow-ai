@@ -587,7 +587,7 @@ fn push_branch_refuses_a_push_that_is_no_fast_forward() {
     s.repo.git(&["commit", "--quiet", "--amend", "-m", "rewritten"]);
     let report = format!("{}/leaks.json", s.run_dir);
     let pushed = push_to_origin(&s.repo.host, &s.repo.path, "x", s.repo.base(), &report);
-    let Err(PushError::Failed(e)) = pushed else { panic!("not refused as a failed push: {pushed:?}") };
+    let Err(PushError::ByGit(e)) = pushed else { panic!("not refused as a failed push: {pushed:?}") };
     assert!(e.0.contains("non-fast-forward"), "{e}");
     assert_eq!(s.repo.host.remote_branch_commit(&s.repo.path, "x").unwrap(), Some(theirs));
 }
@@ -637,7 +637,12 @@ fn push_branch_over_a_commit_pushes_only_onto_that_one_and_only_what_is_on_top_o
         match refused_for {
             None => assert_eq!((pushed, at_origin), (Ok(()), Some(commit)), "{case}"),
             Some(why) => {
-                let Err(PushError::Failed(e)) = pushed else { panic!("{case}: {pushed:?}") };
+                // What is not on top is refused before git is asked, whose lease would let it through.
+                let e = match pushed {
+                    Err(PushError::ByGit(e)) if on_top => e,
+                    Err(PushError::Failed(e)) if !on_top => e,
+                    _ => panic!("{case}: {pushed:?}"),
+                };
                 assert!(e.0.contains(why), "{case}: {e}");
                 assert_eq!(at_origin, there, "{case}");
             }

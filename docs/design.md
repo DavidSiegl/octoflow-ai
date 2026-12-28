@@ -697,8 +697,11 @@ another commit is left as it is, which the log says.
 A `publish` resumed before its pull request was open, whose earlier push was saved (`published_commit`), first asks
 where `origin`'s branch is now, and pushes only over that commit. It pushes nothing where the run's branch is not on top
 of it, or still has a commit that was published and is on neither that branch nor the base branch any more, since the
-push would bring that back; its error says where the branch is and the ways on. A branch that is gone is made again only
-if the run's has no such commit. Of a published commit the clone no longer has, it cannot tell that.
+push would bring that back; where the base branch is gone from `origin`, what it had counts too. The error says where
+the branch is and what the ways on are: a reset to `origin`'s, or closing the run where that is gone, or a forced push
+of the run's, as it was just scanned for secrets. After either command the two branches are at one commit. A branch that
+is gone is made again by the run only if the run's has no such commit. Of a published commit the clone no longer has, it
+cannot tell that.
 
 **Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or

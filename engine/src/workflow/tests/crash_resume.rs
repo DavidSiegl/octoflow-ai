@@ -214,7 +214,7 @@ impl World {
         let calls = herdr.calls.iter().filter(|c| !matches!(c, Call::Prompt { .. }));
         effects.insert("herdr", calls.map(|c| format!("{c:?}")).collect());
         let git = h.git_log.iter().filter(|(_, args)| changes_git.contains(&args[0].as_str()));
-        // A resumed publish names the commit pushed before, which the first one has none of; the push is the same.
+        // A resumed publish names the commit origin's branch is at, and the first one none; the push is the same.
         let words = |args: &[String]| -> Vec<String> {
             args.iter().filter(|arg| !arg.starts_with("--force-with-lease=")).cloned().collect()
         };

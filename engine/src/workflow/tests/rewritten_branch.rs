@@ -12,7 +12,7 @@ use super::run_end_worktree::{Project, URL};
 use super::watch::round;
 use super::*;
 use crate::host::tests::{put, Repo};
-use crate::state::{FixEnd, WatchFix};
+use crate::state::{FixEnd, PushOnly, WatchFix};
 use crate::workflow::Workflow;
 use std::cell::RefCell;
 
@@ -666,6 +666,102 @@ fn a_publish_resumed_with_its_commit_amended_on_the_run_s_branch_alone_says_how_
         assert_opened(&run(&repo, ended.state, vec![], ""));
         assert_eq!(at_origin(&repo.path, &branch), git(&repo.path, &["rev-parse", &branch]), "{merged}");
     }
+}
+
+#[test]
+fn a_publish_resumed_with_a_merge_of_two_commits_amended_goes_on_after_either_command_its_error_names() {
+    // reset: whether origin's branch was reset to below both commits.
+    for (reset, way) in [(false, "git reset"), (false, "git push"), (true, "git reset"), (true, "git push")] {
+        let case = format!("reset: {reset}, {way}");
+        let (repo, state, branch, below) = pushed_alone();
+        repo.git(&["switch", "--quiet", "-c", "side"]);
+        commit(&repo.path, "side.txt");
+        repo.git(&["switch", "--quiet", &branch]);
+        commit(&repo.path, "more.txt");
+        git(&repo.path, &["merge", "--quiet", "--no-edit", "side"]);
+        let state = run_where(&repo, state, vec![], "", false).state;
+        let merge = at_origin(&repo.path, &branch);
+        assert_eq!((state.published_commit.as_ref(), &merge), (Some(&merge), &git(&repo.path, &["rev-parse", "HEAD"])));
+        if reset {
+            reset_origin(&repo.path, &branch, &below);
+        }
+        git(&repo.path, &["commit", "--quiet", "--amend", "-m", "reworded"]);
+        let amended = git(&repo.path, &["rev-parse", "HEAD"]);
+        let left = if reset { &below } else { &merge };
+
+        let ended = run(&repo, state, vec![], "");
+
+        let e = failure(ended.outcome);
+        assert!(e.contains("The run's own "), "{case}: {e}");
+        assert_eq!(at_origin(&repo.path, &branch), *left, "{case}");
+        follow(&e, way);
+        assert_opened(&run(&repo, ended.state, vec![], ""));
+        let want = if way == "git reset" { left } else { &amended };
+        assert_eq!(at_origin(&repo.path, &branch), *want, "{case}");
+    }
+}
+
+/// Delete the base branch of the origin of the project at cwd, which a push may not do to the branch its HEAD names.
+fn delete_base(cwd: &str) {
+    let origin = git(cwd, &["remote", "get-url", "origin"]);
+    git(&origin, &["update-ref", "-d", "refs/heads/main"]);
+}
+
+#[test]
+fn a_publish_resumed_with_no_pr_goes_on_from_a_commit_on_top_though_the_base_branch_is_gone() {
+    let (repo, state, branch, _) = pushed_alone();
+    let theirs = someone_pushes(&repo.path, &branch);
+    delete_base(&repo.path);
+    git(&repo.path, &["pull", "--quiet", "--ff-only", "origin", &branch]);
+    commit(&repo.path, "more.txt");
+
+    let ended = run(&repo, RunState { push_only: Some(PushOnly::Asked), ..state }, vec![], "");
+
+    assert_eq!((ended.outcome, ended.state.push_only), (verdict(APPROVE), Some(PushOnly::Pushed)), "{:?}", ended.told);
+    assert_eq!(files_on(&repo.path, &theirs, &at_origin(&repo.path, &branch)), ["more.txt"]);
+}
+
+#[test]
+fn a_publish_resumed_with_no_pr_after_a_reset_says_where_the_branch_is_though_the_base_branch_is_gone() {
+    let (repo, state, branch, below) = pushed_alone();
+    commit(&repo.path, "more.txt");
+    let state = run_where(&repo, state, vec![], "", false).state;
+    let pushed = at_origin(&repo.path, &branch);
+    for way in ["git reset", "git push"] {
+        reset_origin(&repo.path, &branch, &below);
+        git(&repo.path, &["switch", "--quiet", "-C", &branch, &pushed]);
+        delete_base(&repo.path);
+
+        let ended = run(&repo, RunState { push_only: Some(PushOnly::Asked), ..state.clone() }, vec![], "");
+
+        let e = failure(ended.outcome);
+        let said = format!("is no longer at {pushed}, the commit the run pushed there before: it is at {below}. ");
+        assert!(e.contains(&said), "{way}: {e}");
+        assert_eq!(at_origin(&repo.path, &branch), below, "{way}");
+        follow(&e, way);
+        let ended = run(&repo, ended.state, vec![], "");
+        assert_eq!(ended.state.push_only, Some(PushOnly::Pushed), "{way}: {:?}", ended.told);
+        assert_eq!(at_origin(&repo.path, &branch), if way == "git reset" { &*below } else { &*pushed }, "{way}");
+    }
+}
+
+#[test]
+fn a_publish_whose_worktree_has_other_urls_stops_for_them_though_origin_has_its_commit() {
+    let repo = project(false);
+    let script = building_by(|cwd| put(&format!("{cwd}/taken.txt"), "taken\n"));
+    let state = run_where(&repo, new_run(&repo, true), script, "", false).state;
+    let (tree, branch) = (state.worktree.clone().unwrap(), state.branch.clone().unwrap());
+    assert_eq!(state.published_commit, Some(at_origin(&repo.path, &branch)));
+    let other = format!("{}/other.git", repo.outside);
+    repo.git(&["config", "extensions.worktreeConfig", "true"]);
+    git(&tree, &["config", "--worktree", "remote.origin.pushurl", &other]);
+
+    let ended = run(&repo, state, vec![], "");
+
+    let e = failure(ended.outcome);
+    assert!(e.contains(&other) && e.contains(&tree), "{e}");
+    assert_eq!((ended.state.phase.as_str(), ended.state.pr_url), ("publish", None));
+    assert!(!ended.told.iter().any(|line| line.contains("though git failed")), "{:?}", ended.told);
 }
 
 #[test]
