@@ -533,7 +533,7 @@ impl From<PushError> for OrchestratorError {
 /// machine, reads each commit as it was made, whatever `git replace` says of it in the clone. A git command, one whose
 /// argv starts with git, also goes by the parents the commit was made with, whatever the clone's grafts file,
 /// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither, unless the script
-/// has it so (process::git_by_true_parents).
+/// has it so (process::Parents::in_sh).
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -722,7 +722,7 @@ pub trait Host {
     /// (origin_urls::hiding_logins).
     fn git_run(&self, cwd: &str, args: &[&str], timeout: u64) -> Result<Completed, OrchestratorError> {
         let argv = git_argv(cwd, args);
-        Ok(hiding_logins(self, cwd, &argv, self.run(&argv, None, timeout)?))
+        Ok(hiding_logins(self, cwd, &argv, &argv, self.run(&argv, None, timeout)?))
     }
 
     /// git_run, with the output verbatim, as run_verbatim gives it.
@@ -733,7 +733,7 @@ pub trait Host {
         timeout: u64,
     ) -> Result<Completed<Vec<u8>>, OrchestratorError> {
         let argv = git_argv(cwd, args);
-        Ok(hiding_logins(self, cwd, &argv, self.run_verbatim(&argv, None, timeout)?))
+        Ok(hiding_logins(self, cwd, &argv, &argv, self.run_verbatim(&argv, None, timeout)?))
     }
 
     /// Fetch the branch from origin into its remote-tracking ref (tracking_ref) and return the commit it is at. Use
@@ -2005,7 +2005,19 @@ pub(crate) fn checked_git<H: Host + ?Sized, T>(
     argv: &[&str],
     proc: Completed<T>,
 ) -> Result<T, OrchestratorError> {
-    checked(host, argv, hiding_logins(host, cwd, argv, proc))
+    checked_script(host, cwd, argv, argv, proc)
+}
+
+/// checked_git for a script, argv, that runs one git command to tell of, git: its error names that in place of the
+/// script.
+fn checked_script<H: Host + ?Sized, T>(
+    host: &H,
+    cwd: &str,
+    argv: &[&str],
+    git: &[&str],
+    proc: Completed<T>,
+) -> Result<T, OrchestratorError> {
+    checked(host, git, hiding_logins(host, cwd, argv, git, proc))
 }
 
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,
@@ -2089,7 +2101,7 @@ fn origin_read<H: Host + ?Sized>(
         }
         e => e.into(),
     })?;
-    checked_git(host, cwd, &git, decoded(exec)?)
+    checked_script(host, cwd, &argv, &git, decoded(exec)?)
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.

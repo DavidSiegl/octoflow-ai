@@ -37,15 +37,15 @@ const SSH_UNSHARED: [&str; 2] = ["ControlMaster=no", "ControlPath=none"];
 /// The name of a control directory: this prefix, then 8 characters of its own, as mkdtemp names one.
 const SSH_DIR_PREFIX: &str = "octoflow-ssh-";
 
-/// What ProcessHost adds to a git command of the engine's own, one whose argv starts with git, and git_by_true_parents
-/// to those of a script, so that what it says of the commits' ancestry, and what it pushes, goes by the parents the
+/// What ProcessHost adds to a git command of the engine's own, one whose argv starts with git, and Parents::in_sh to
+/// those of a script, so that what it says of the commits' ancestry, and what it pushes, goes by the parents the
 /// commits were made with: a variable, as (name, value), that leaves out the clone's grafts file, by naming one that
 /// cannot exist, and options that leave out its commit-graph and its packs' bitmaps, from which git takes what a commit
 /// reaches, unchecked.
 ///
 /// A gc under the variable would delete the history that only the grafts file keeps, so the options also keep git from
 /// starting one. They do not reach a `git gc` that a hook of the user's runs itself, which inherits the variable. A
-/// fetch (ORIGIN_READ) starts a gc as git does, and so runs from a script without git_by_true_parents; nor do what a
+/// fetch (ORIGIN_READ) starts a gc as git does, and so runs from a script without Parents::in_sh; nor do what a
 /// project's setup command, a gate's job and an agent start get them.
 const TRUE_PARENTS: (&str, &str) = ("GIT_GRAFT_FILE", "/dev/null/grafts");
 const TRUE_PARENTS_OPTIONS: [&str; 8] =
@@ -60,13 +60,37 @@ fn with_true_parents<'a>(argv: &[&'a str]) -> (Vec<&'a str>, Vec<(&'static str, 
     }
 }
 
-/// What a script for sh starts with for each `git` in it to go by the parents the commits were made with, as a git
-/// command of the engine's own does (TRUE_PARENTS). `git` is a function then: a variable for one alone is to be
-/// exported in a subshell, since POSIX leaves it open whether an assignment before a function reaches what the function
-/// starts.
-pub(super) fn git_by_true_parents() -> String {
-    let (name, no_grafts) = TRUE_PARENTS;
-    format!("git() {{ {name}={no_grafts} command git {} \"$@\"; }}\n", TRUE_PARENTS_OPTIONS.join(" "))
+/// Which parents a git takes a commit to have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Parents {
+    /// Those it was made with, as for each git command of the engine's own (TRUE_PARENTS).
+    AsMade,
+    /// Those that the clone's grafts file and commit-graph give it, as for a git started otherwise.
+    OfClone,
+}
+
+impl Parents {
+    /// Those that git goes by where ProcessHost runs argv, a git command or a script for sh that runs git.
+    pub(super) fn of(argv: &[&str]) -> Parents {
+        match argv {
+            ["git", ..] => Parents::AsMade,
+            ["sh", "-c", script, ..] if script.starts_with(&Parents::AsMade.in_sh()) => Parents::AsMade,
+            _ => Parents::OfClone,
+        }
+    }
+
+    /// What a script for sh starts with for each `git` in it to go by these; of tells them from it. For AsMade, `git`
+    /// is a function: no `exec git`, which would pass it by, and a variable for one git alone is to be exported in a
+    /// subshell, since POSIX leaves it open whether an assignment before a function reaches what the function starts.
+    pub(super) fn in_sh(self) -> String {
+        let (name, no_grafts) = TRUE_PARENTS;
+        match self {
+            Parents::AsMade => {
+                format!("git() {{ {name}={no_grafts} command git {} \"$@\"; }}\n", TRUE_PARENTS_OPTIONS.join(" "))
+            }
+            Parents::OfClone => String::new(),
+        }
+    }
 }
 
 /// The machine the agents run on, reached by running real processes: this machine, or one over SSH

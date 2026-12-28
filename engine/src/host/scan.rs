@@ -4,8 +4,9 @@
 
 use std::fmt;
 
+use super::process::Parents;
 use super::published::{not_reached_by, Published};
-use super::{checked, checked_git, git_argv, git_test, git_with_stdin, Completed, Host, DEFAULT_TIMEOUT};
+use super::{checked, checked_script, git_argv, git_test, git_with_stdin, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::{GITLEAKS_ALLOW, GITLEAKS_EXTEND_DEPTH, GITLEAKS_INSTALL, GITLEAKS_TIMEOUT};
 use crate::error::{shortened, OrchestratorError};
 use crate::quality::Leak;
@@ -150,15 +151,15 @@ const PARTIAL_CLONE: &str = r"^(remote\..*\.(promisor|partialclonefilter)|extens
 /// lacks as a fetch in the clone would, by the user's and the clone's configuration, whose `includeIf "gitdir:"` go by
 /// CLONE. But REPO is its common directory and an empty working tree: it finds no attributes, grafts or refs of the
 /// clone's. What else of the configuration changes which objects it reads, or has it start a program or fail, is set
-/// here to what the scan goes by, on the command line, which wins over any file. A gc would find no refs in REPO and
-/// delete the clone's commits, so none may start.
+/// here to what the scan goes by, on the command line, which wins over any file. It is to run after Parents::AsMade's
+/// in_sh, which also keeps a gc from starting: one would find no refs in REPO and delete the clone's commits.
 ///
 /// git fetches both sides of each file it is to count the changed lines of (--shortstat). Not `git diff-tree
 /// --output=/dev/null`: git 2.36.0, the oldest `doctor` takes, crashes in that at the second commit.
 const FETCH_MISSING: &str = r#"repo=$1 objects=$2 clone=$3 config=$4; shift 4
 # Of the user's variables, those by which git would find other commits, objects, attributes or settings than the scan's,
 # or fetch nothing. The rest may say how to reach origin.
-unset GIT_GRAFT_FILE GIT_SHALLOW_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_CONFIG GIT_COMMON_DIR \
+unset GIT_SHALLOW_FILE GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_CONFIG GIT_COMMON_DIR \
     GIT_NO_LAZY_FETCH
 cd -- "$repo" && git config --file config include.path "$config" || exit
 # git takes these from REPO's own file alone, not from one it includes.
@@ -167,8 +168,7 @@ for name in extensions.partialClone extensions.worktreeConfig; do
     git config --file config "$name" "$value" || exit
 done
 export GIT_DIR="$clone" GIT_COMMON_DIR="$repo" GIT_WORK_TREE="$repo" GIT_OBJECT_DIRECTORY="$objects" GIT_ATTR_NOSYSTEM=1
-exec git -c gc.auto=0 -c maintenance.auto=false -c core.commitGraph=false -c attr.tree= \
-    -c core.attributesFile=/dev/null -c merge.default= -c merge.renames=true -c merge.renameLimit=-1 \
+git -c attr.tree= -c core.attributesFile=/dev/null -c merge.default= -c merge.renames=true -c merge.renameLimit=-1 \
     -c merge.directoryRenames=conflict -c merge.renormalize=false -c log.date=default -c format.pretty=medium \
     log --shortstat --format= --root --no-relative --no-ext-diff --no-textconv --no-show-signature -O/dev/null \
     "$@" > /dev/null"#;
@@ -194,10 +194,11 @@ fn borrow_commits<H: Host + ?Sized>(
     let make = || host.check(&["sh", "-c", MAKE_BORROWING_REPO, "_", repo, shallow, format], None, DEFAULT_TIMEOUT);
     make()?;
     if git_test(host, cwd, &["config", "--get-regexp", PARTIAL_CLONE])? {
-        let mut argv = vec!["sh", "-c", FETCH_MISSING, "_", repo, objects, clone, config];
+        let script = Parents::AsMade.in_sh() + FETCH_MISSING;
+        let mut argv = vec!["sh", "-c", &script, "_", repo, objects, clone, config];
         argv.extend(log_opts.split(' '));
         let log = [&["log", "--shortstat"], &log_opts.split(' ').collect::<Vec<_>>()[..]].concat();
-        checked_git(host, cwd, &git_argv(cwd, &log), host.run(&argv, None, GITLEAKS_TIMEOUT)?)?;
+        checked_script(host, cwd, &argv, &git_argv(cwd, &log), host.run(&argv, None, GITLEAKS_TIMEOUT)?)?;
         make()?;
     }
     Ok(objects.to_string())

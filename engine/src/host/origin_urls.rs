@@ -1,7 +1,7 @@
 //! What a host's git says of the URLs it reaches origin by (crate::origin_urls), and what a failed git's words show
 //! where one of them holds a login.
 
-use super::process::git_by_true_parents;
+use super::process::Parents;
 use super::{checked, command_text, git_argv, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
@@ -34,26 +34,28 @@ struct Hidden {
 }
 
 /// proc, argv run on host, a git in cwd or a script that runs git there, with its standard error as it may be shown and
-/// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names argv as what to
-/// run by hand for the rest. A failure keeps git's words where the URLs looked at could all be read and none may have a
-/// login; and where the command can have named no URL. Looked at are the project's and, but for a command that reaches
-/// a remote (REACHING) or may go on to submodules (Settings::may_go_on_to_submodules), those of each submodule in the
-/// index that is checked out. One that may go on to submodules keeps git's words only in a project that has and had none.
+/// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names shown as what to
+/// run by hand for the rest. shown is argv, or, of a script that runs one git command to tell of, that command. A
+/// failure keeps git's words where the URLs looked at could all be read and none may have a login; and where the
+/// command can have named no URL. Looked at are the project's and, but for a command that reaches a remote (REACHING)
+/// or may go on to submodules (Settings::may_go_on_to_submodules), those of each submodule in the index that is checked
+/// out. One that may go on to submodules keeps git's words only in a project that has and had none.
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
     argv: &[&str],
+    shown: &[&str],
     proc: Completed<T>,
 ) -> Completed<T> {
     if proc.status == 0 || proc.stderr.trim().is_empty() {
         return proc;
     }
-    let args = match argv {
+    let args = match shown {
         ["git", "-C", _, args @ ..] => args,
         _ => &[],
     };
-    match hidden(host, cwd, args) {
-        Some(hidden) => with_known_words(host, argv, proc, &hidden),
+    match hidden(host, cwd, Parents::of(argv), args) {
+        Some(hidden) => with_known_words(host, shown, proc, &hidden),
         None => proc,
     }
 }
@@ -89,9 +91,9 @@ fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Complete
     Completed { stderr, ..proc }
 }
 
-/// What not to show of a failed git, run in cwd with args, by the URLs hiding_logins looks at; None when they give no
-/// reason to leave its words out. Of a script, args is empty, and any git may have been in it.
-fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
+/// What not to show of a failed git, run in cwd with args and going by parents, by the URLs hiding_logins looks at;
+/// None when they give no reason to leave its words out. Of a script, args is empty, and any git may have been in it.
+fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, parents: Parents, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
     let (given, args) = args.split_at(2 * pairs);
     let command = args.first().copied().unwrap_or_default();
@@ -100,11 +102,11 @@ fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden
     };
     let by_submodules = || {
         if settings.may_go_on_to_submodules(args) {
-            hidden_by_going_on(host, cwd, &revisions(args))
+            hidden_by_going_on(host, cwd, parents, &revisions(args))
         } else if REACHING.contains(&command) {
             None
         } else {
-            hidden_by_submodules(host, cwd, given)
+            hidden_by_submodules(host, cwd, parents, given)
         }
     };
     match hidden_by_repository(host, cwd, given, command, &settings) {
@@ -115,9 +117,9 @@ fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden
 }
 
 /// hidden for a failed git, run in cwd, that may have gone on to a submodule by an entry of it in the index or in a
-/// commit, one that revisions reach included.
-fn hidden_by_going_on<H: Host + ?Sized>(host: &H, cwd: &str, revisions: &[&str]) -> Option<Hidden> {
-    let why = match has_submodules(host, cwd, revisions) {
+/// commit, one that revisions reach by parents included.
+fn hidden_by_going_on<H: Host + ?Sized>(host: &H, cwd: &str, parents: Parents, revisions: &[&str]) -> Option<Hidden> {
+    let why = match has_submodules(host, cwd, parents, revisions) {
         Ok(false) => return None,
         Ok(true) => HAS_SUBMODULES,
         // It failed as the command did, before that went on.
@@ -127,15 +129,16 @@ fn hidden_by_going_on<H: Host + ?Sized>(host: &H, cwd: &str, revisions: &[&str])
     Some(Hidden { why, origin_shown: false })
 }
 
-/// hidden for a failed git, run in cwd with the `-c <name>=<value>` pairs given, by the submodules of the checkout
-/// alone. Whatever git asks whether a submodule changed, as `add`, `commit`, `diff`, `status` and `switch` do, runs a
-/// `git status` in it, which reads the URLs in the submodule's settings, and shows that one's words among its own.
-fn hidden_by_submodules<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str]) -> Option<Hidden> {
+/// hidden for a failed git, run in cwd with the `-c <name>=<value>` pairs given and going by parents, by the submodules
+/// of the checkout alone. Whatever git asks whether a submodule changed, as `add`, `commit`, `diff`, `status` and
+/// `switch` do, runs a `git status` in it, which reads the URLs in the submodule's settings, and shows that one's words
+/// among its own.
+fn hidden_by_submodules<H: Host + ?Sized>(host: &H, cwd: &str, parents: Parents, given: &[&str]) -> Option<Hidden> {
     let Ok(submodules) = submodules_checked_out(host, cwd) else {
         return Some(Hidden { why: SUBMODULES_UNREAD, origin_shown: false });
     };
     let status = [given, &["status"]].concat();
-    let found = submodules.iter().find_map(|submodule| hidden(host, submodule, &status))?;
+    let found = submodules.iter().find_map(|submodule| hidden(host, submodule, parents, &status))?;
     // The words may be another submodule's, whose origin was not looked at.
     Some(Hidden { origin_shown: false, ..found })
 }
@@ -205,8 +208,8 @@ fn opens_no_repository<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
 /// it and needs none, is given a path that has none. A merge is compared with its first parent alone: what it has from
 /// another is in a commit of that one's.
 ///
-/// It is to run after git_by_true_parents, or it misses the commits that the clone's grafts file or commit-graph hides,
-/// which a git of the engine's own reads all the same.
+/// It is to run after in_sh of the Parents that the git it is asked for went by: by others it may miss a commit which
+/// that one read, or stop at one which that one did not need.
 pub(super) const ANY_SUBMODULE: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) ||
   { [ $? -eq 128 ] && top=$1; } || exit 1
 cd -- "$top" && shift || exit 1
@@ -223,9 +226,9 @@ found=$({ { git ls-files --stage || [ $? -eq 128 ]; } && printf '%s\n' "$commits
 case "$?$found" in 1) echo none ;; 0*160000*) echo some ;; esac"#;
 
 /// Whether the project of the checkout cwd is in has a submodule that a git there may go on to: now, or in any commit of
-/// the clone or of those that revisions reach. Unread where the look failed or ran out of time.
-fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, revisions: &[&str]) -> Result<bool, Unread> {
-    let script = git_by_true_parents() + ANY_SUBMODULE;
+/// the clone or of those that revisions reach, by parents. Unread where the look failed or ran out of time.
+fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, parents: Parents, revisions: &[&str]) -> Result<bool, Unread> {
+    let script = parents.in_sh() + ANY_SUBMODULE;
     let argv = [&["sh", "-c", &script, "_", cwd], revisions].concat();
     match host.run_verbatim(&argv, None, DEFAULT_TIMEOUT) {
         Ok(proc) if proc.stdout == b"none\n" => Ok(false),
