@@ -5,7 +5,9 @@
 //! tests, origin_changed.rs).
 
 use super::*;
-use crate::host::tests::{environment, host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo};
+use crate::host::tests::{
+    commit_partial_submodule, environment, host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo,
+};
 use crate::host::{git_diff, git_status, holds_nothing, sh_over_paths, working_tree, ProcessHost, Scanned};
 use crate::interrupt::Interrupt;
 use crate::origin_failure::origin_unreachable;
@@ -700,15 +702,113 @@ fn a_submodule_whose_repository_is_in_the_projects_is_judged_by_its_settings() {
     }
 }
 
+/// git goes into the submodule that the commit has, though neither the index nor the checkout shows one.
+#[test]
+fn a_reset_that_may_go_into_a_submodule_of_its_commit_says_so_in_place_of_gits_words() {
+    let (_bin, repo) = refused("/nowhere");
+    let tree = format!("{}/worktree", repo.outside);
+    repo.git(&["worktree", "add", "--quiet", "--detach", &tree]);
+    let url = format!("http://t0-ken@{}/lib.git", refusing_server());
+    let commit = commit_partial_submodule(&repo, &tree, &url);
+    // On no ref, as a pull request's head may be once its branch moved on.
+    repo.git(&["update-ref", "refs/heads/main", repo.base()]);
+    repo.git(&["read-tree", "HEAD"]);
+    let reset = || repo.host.git(&tree, &["reset", "--quiet", "--hard", &commit]);
+    repo.git(&["config", "submodule.recurse", "true"]);
+    let e = reset().unwrap_err().0;
+    assert_without_a_login(&e, "could not read Password", "reset");
+    assert!(e.contains(HAS_SUBMODULES), "{e}");
+    repo.git(&["config", "--unset", "submodule.recurse"]);
+    reset().unwrap();
+}
+
+/// Its origin has a login, which a reset that goes into no submodule does not name.
+#[test]
+fn an_error_of_a_reset_that_goes_into_no_submodule_is_gits_own() {
+    let (_bin, repo) = refused("https://user:s3-cret@h.example/r.git");
+    put(&format!("{}/.git/index.lock", repo.path), "");
+    let assert_gits_own = |case: &str| {
+        let e = repo.host.git(&repo.path, &["reset", "--quiet", "--hard", "HEAD"]).unwrap_err().0;
+        assert!(e.contains("index.lock': File exists") && !e.contains("left out"), "{case}: {e}");
+    };
+    repo.git(&["config", "submodule.recurse", "true"]);
+    assert_gits_own("a project without one");
+    repo.git(&["config", "--unset", "submodule.recurse"]);
+    std::fs::remove_file(format!("{}/.git/index.lock", repo.path)).unwrap();
+    repo.git(&["update-index", "--add", "--cacheinfo", "160000", repo.base(), "lib"]);
+    put(&format!("{}/.git/index.lock", repo.path), "");
+    assert_gits_own("without submodule.recurse");
+}
+
+/// A repository whose ssh is refused as `t0-kengit@github.com`, as it writes a password that ends in `git` before a host
+/// that is github.com; its origin is at /nowhere. The TempDir holds its ssh.
+fn refused_with_git_at_github() -> (TempDir, Repo) {
+    let ssh_says =
+        "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\necho 't0-kengit@github.com: Permission denied' >&2\nexit 255\n";
+    let (bin, repo) = refused("/nowhere");
+    tool(&bin.path(), "ssh", ssh_says);
+    (bin, repo)
+}
+
+/// The setting for another URL gives a reason of the project's own to leave words out.
+#[test]
+fn words_that_may_be_of_a_submodules_origin_are_not_taken_for_those_of_the_projects() {
+    for own_reason in [false, true] {
+        let (_bin, repo) = refused_with_git_at_github();
+        let origin = format!("{}/origin.git", repo.outside);
+        repo.git(&["init", "--quiet", "--bare", "-b", "main", &origin]);
+        repo.git(&["remote", "set-url", "origin", &origin]);
+        repo.git(&["push", "--quiet", REMOTE, "main"]);
+        let library = Repo::new(&[("l.txt", "l\n")]);
+        repo.git(&["clone", "--quiet", &library.path, "lib"]);
+        repo.git(&[
+            "-C",
+            "lib",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "m",
+        ]);
+        repo.git(&["-C", "lib", "remote", "set-url", "origin", "ssh://user:t0-kengit@github.com/lib.git"]);
+        repo.commit(&[], "a submodule");
+        if own_reason {
+            repo.git(&["config", "url.https://u:s3-cret@h.example/.insteadOf", "short:"]);
+        }
+        repo.git(&["config", "submodule.recurse", "true"]);
+        let fetch = repo.host.fetch(&repo.path, "main").unwrap_err().0;
+        repo.git(&["config", "push.recurseSubmodules", "on-demand"]);
+        let push = repo.host.git(&repo.path, &["push", "--quiet", REMOTE, "main:refs/heads/main"]).unwrap_err().0;
+        for (doing, e) in [("fetch", fetch), ("push", push)] {
+            let case = format!("{doing}, a reason of its own: {own_reason}");
+            assert_without_a_login(&e, "Permission denied", &case);
+            assert!(!e.contains("git@github.com"), "{case}: {e}");
+        }
+    }
+}
+
+/// Also where the login of another URL has the rest left out, and what is shown is picked from the words known.
+#[test]
+fn a_project_without_submodules_still_sees_github_as_ssh_names_it() {
+    let (_bin, repo) = refused("git@github.com:o/r.git");
+    for own_reason in [false, true] {
+        if own_reason {
+            repo.git(&["config", "url.https://u:s3-cret@h.example/.insteadOf", "short:"]);
+        }
+        for (doing, e) in errors_of_reaching_origin(&repo) {
+            assert!(e.contains("git@github.com") && e.contains("left out") == own_reason, "{doing}: {e}");
+        }
+    }
+}
+
 /// A login may end in `git`, before a host that is github.com.
 #[test]
 fn a_projects_own_reason_to_leave_words_out_tells_nothing_of_a_submodules_origin() {
-    let ssh_says =
-        "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\necho 't0-kengit@github.com: Permission denied' >&2\nexit 255\n";
-    let bin = TempDir::new();
-    let repo = Repo::with_host(&[("a.txt", "a\n")], host_refused_by_ssh(&bin.path()));
-    tool(&bin.path(), "ssh", ssh_says);
-    repo.git(&["remote", "add", "origin", "/nowhere"]);
+    let (_bin, repo) = refused_with_git_at_github();
     add_partial_submodule(&repo, "lib", "ssh://user:t0-kengit@github.com/lib.git");
     repo.git(&["config", "remote.origin.promisor", "true"]);
     repo.git(&["config", "url.https://u:s3-cret@h.example/.insteadOf", "short:"]);

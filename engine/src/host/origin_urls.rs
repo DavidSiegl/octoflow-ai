@@ -27,7 +27,8 @@ const SUBMODULES_UNREAD: &str =
 struct Hidden {
     /// HAS_LOGIN, URLS_UNREAD, HAS_SUBMODULES or SUBMODULES_UNREAD.
     why: &'static str,
-    /// Whether origin's own URLs are known, and none of them may hold a login.
+    /// Whether origin's own URLs are known and none of them may hold a login, and the words can be no submodule's, of
+    /// whose origin the project's URLs tell nothing.
     origin_shown: bool,
 }
 
@@ -35,8 +36,8 @@ struct Hidden {
 /// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names argv as what to
 /// run by hand for the rest. A failure keeps git's words where the URLs looked at could all be read and none may have a
 /// login; and where the command can have named no URL. Looked at are the project's and, but for a command that reaches
-/// a remote (REACHING), those of each submodule in the index that is checked out. A fetch or a push that may go on to
-/// submodules (Settings::may_go_on_to_submodules) keeps them only in a project that has none.
+/// a remote (REACHING), those of each submodule in the index that is checked out. A fetch, a push or a reset that may go
+/// on to submodules (Settings::may_go_on_to_submodules) keeps them only in a project that has none.
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
@@ -92,19 +93,37 @@ fn with_known_words<H: Host + ?Sized, T>(host: &H, argv: &[&str], proc: Complete
 fn hidden<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Option<Hidden> {
     let pairs = args.as_chunks::<2>().0.iter().take_while(|pair| pair[0] == "-c").count();
     let (given, args) = args.split_at(2 * pairs);
-    let by_repository = hidden_by_repository(host, cwd, given, args);
-    // Such a one asks no submodule whether it changed; hidden_by_repository looks for those it goes on to.
-    if args.first().is_some_and(|command| REACHING.contains(command)) {
-        return by_repository;
-    }
-    match by_repository {
-        // The words may be a submodule's, of whose origin the project's URLs tell nothing.
-        Some(found) if found.origin_shown => {
-            Some(Hidden { origin_shown: hidden_by_submodules(host, cwd, given).is_none(), ..found })
+    let command = args.first().copied().unwrap_or_default();
+    let Ok(settings) = Settings::read(host, cwd, given) else {
+        return Some(Hidden { why: URLS_UNREAD, origin_shown: false });
+    };
+    let by_submodules = || {
+        if settings.may_go_on_to_submodules(command) {
+            hidden_by_going_on(host, cwd, &revisions(args))
+        } else if REACHING.contains(&command) {
+            None
+        } else {
+            hidden_by_submodules(host, cwd, given)
         }
-        None => hidden_by_submodules(host, cwd, given),
+    };
+    match hidden_by_repository(host, cwd, given, command, &settings) {
+        Some(found) if found.origin_shown => Some(Hidden { origin_shown: by_submodules().is_none(), ..found }),
+        None => by_submodules(),
         found => found,
     }
+}
+
+/// hidden for a failed git, run in cwd, that may have gone on to a submodule by an entry of it in the index or in a
+/// commit, one that revisions reach included.
+fn hidden_by_going_on<H: Host + ?Sized>(host: &H, cwd: &str, revisions: &[&str]) -> Option<Hidden> {
+    let why = match has_submodules(host, cwd, revisions) {
+        Ok(false) => return None,
+        Ok(true) => HAS_SUBMODULES,
+        // It failed as the command did, before that went on.
+        Err(Unread) if opens_no_repository(host, cwd) => return None,
+        Err(Unread) => SUBMODULES_UNREAD,
+    };
+    Some(Hidden { why, origin_shown: false })
 }
 
 /// hidden for a failed git, run in cwd with the `-c <name>=<value>` pairs given, by the submodules of the checkout
@@ -120,15 +139,16 @@ fn hidden_by_submodules<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str]) -
     Some(Hidden { origin_shown: false, ..found })
 }
 
-/// hidden for a failed git, run in cwd with the `-c <name>=<value>` pairs given and then args, by the settings of the
-/// repository cwd is in; not by the submodules that git may run a status in.
-fn hidden_by_repository<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str], args: &[&str]) -> Option<Hidden> {
-    let command = args.first().copied().unwrap_or_default();
-    let reaching = REACHING.contains(&command);
-    let Ok(settings) = Settings::read(host, cwd, given) else {
-        return Some(Hidden { why: URLS_UNREAD, origin_shown: false });
-    };
-    if !reaching && !settings.any_git_may_name_a_url() {
+/// hidden for a failed git command, run in cwd with the `-c <name>=<value>` pairs given, by the URLs of the repository
+/// cwd is in, whose settings are settings; not by the submodules that git may have gone into.
+fn hidden_by_repository<H: Host + ?Sized>(
+    host: &H,
+    cwd: &str,
+    given: &[&str],
+    command: &str,
+    settings: &Settings,
+) -> Option<Hidden> {
+    if !REACHING.contains(&command) && !settings.any_git_may_name_a_url() {
         return None;
     }
     let origin = urls_of_origin(host, cwd, given);
@@ -141,12 +161,6 @@ fn hidden_by_repository<H: Host + ?Sized>(host: &H, cwd: &str, given: &[&str], a
             return None;
         }
         URLS_UNREAD
-    } else if settings.may_go_on_to_submodules(command) {
-        match has_submodules(host, cwd, &sent(command, args)) {
-            Ok(false) => return None,
-            Ok(true) => HAS_SUBMODULES,
-            Err(Unread) => SUBMODULES_UNREAD,
-        }
     } else {
         return None;
     };
@@ -180,8 +194,8 @@ fn opens_no_repository<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
 
 /// Prints `some` when a submodule is in the index of the checkout $1 is in, or in any commit that a ref, a HEAD or one of
 /// the revisions after $1 reaches, and `none` when there is none. What git goes on to a submodule by is its entry there,
-/// of mode 160000, in the index or in a commit it fetches or pushes; it needs no .gitmodules for it, and what is checked
-/// out may show nothing.
+/// of mode 160000, in the index or in a commit it fetches, pushes or resets to; it needs no .gitmodules for it, and what
+/// is checked out may show nothing.
 ///
 /// It prints neither when it cannot tell, as in a clone that lacks trees, which are not fetched for it. A merge is
 /// compared with its first parent alone: what it has from another is in a commit of that one's.
@@ -196,9 +210,9 @@ found=$({ git ls-files --stage && printf '%s\n' "$commits" |
 case "$?$found" in 1) echo none ;; 0*160000*) echo some ;; esac"#;
 
 /// Whether the project of the checkout cwd is in has a submodule that a git there may go on to: now, or in any commit of
-/// the clone or of those that sent, revisions, reach. Unread where the look failed or ran out of time.
-fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, sent: &[&str]) -> Result<bool, Unread> {
-    let argv = [&["sh", "-c", ANY_SUBMODULE, "_", cwd], sent].concat();
+/// the clone or of those that revisions reach. Unread where the look failed or ran out of time.
+fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, revisions: &[&str]) -> Result<bool, Unread> {
+    let argv = [&["sh", "-c", ANY_SUBMODULE, "_", cwd], revisions].concat();
     match host.run_verbatim(&argv, None, DEFAULT_TIMEOUT) {
         Ok(proc) if proc.stdout == b"none\n" => Ok(false),
         Ok(proc) if proc.stdout == b"some\n" => Ok(true),
@@ -237,11 +251,17 @@ fn submodules_checked_out<H: Host + ?Sized>(host: &H, cwd: &str) -> Result<Vec<S
     }
 }
 
-/// What a push with args sends: the source of each of its refspecs that has one. No fetch's, whose sources are names of
-/// origin's: what a fetch brought is in the refs it wrote before it went on.
-fn sent<'a>(command: &str, args: &[&'a str]) -> Vec<&'a str> {
-    let refspecs = args.iter().filter(|arg| command == "push" && !arg.starts_with('-'));
-    refspecs.filter_map(|refspec| refspec.split_once(':')).map(|(src, _)| src).collect()
+/// The revisions that args, a git command and its own, name for it to go on to submodules by: the source of each refspec
+/// of a push that has one, and the commit a reset goes to. None of a fetch's, whose sources are names of origin's: what a
+/// fetch brought is in the refs it wrote before it went on.
+fn revisions<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let Some((command, rest)) = args.split_first() else { return vec![] };
+    let named = rest.iter().copied().filter(|arg| !arg.starts_with('-'));
+    match *command {
+        "push" => named.filter_map(|refspec| refspec.split_once(':')).map(|(src, _)| src).collect(),
+        "reset" => named.collect(),
+        _ => vec![],
+    }
 }
 
 /// That git did not tell what was asked of it.
@@ -283,10 +303,19 @@ impl Settings {
     }
 
     /// Whether git's command may go on to the submodules of a project that has some: any fetch, though
-    /// fetch.recurseSubmodules may tell it not to, and a push where a setting that can tell it to is there, at any value.
+    /// fetch.recurseSubmodules may tell it not to, and a push or a reset where a setting that can tell it to is there, at
+    /// any value; but no fetch or push that stops before it reaches a remote (stop_every_git).
+    ///
+    /// Not a `switch`, which submodule.recurse has go on too: where it fails, the index still has the submodule, so the
+    /// look at those checked out finds it.
     fn may_go_on_to_submodules(&self, command: &str) -> bool {
-        let set = || self.0.iter().any(|(name, _)| name == "push.recursesubmodules" || name == "submodule.recurse");
-        command == "fetch" || command == "push" && set()
+        let set = |names: &[&str]| self.0.iter().any(|(name, _)| names.contains(&name.as_str()));
+        match command {
+            "fetch" => !self.stop_every_git(),
+            "push" => !self.stop_every_git() && set(&["push.recursesubmodules", "submodule.recurse"]),
+            "reset" => set(&["submodule.recurse"]),
+            _ => false,
+        }
     }
 
     /// These, with url for origin's.

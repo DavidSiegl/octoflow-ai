@@ -133,6 +133,33 @@ impl Repo {
     }
 }
 
+/// Commit a submodule at lib to the branch checked out in repo, and have tree, a linked worktree of it at an earlier
+/// commit, hold that submodule's repository as if it had been initialised there: a clone without its files' contents,
+/// whose origin is at url. A git in tree that goes into the submodule for that commit asks url for them. Returns the commit.
+pub(crate) fn commit_partial_submodule(repo: &Repo, tree: &str, url: &str) -> String {
+    let library = Repo::new(&[("l.txt", "l\n")]);
+    library.git(&["config", "uploadpack.allowFilter", "true"]);
+    repo.put(".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = /nowhere\n");
+    repo.git(&["add", ".gitmodules"]);
+    repo.git(&["update-index", "--add", "--cacheinfo", "160000", library.base(), "lib"]);
+    repo.git(&["commit", "--quiet", "-m", "a submodule"]);
+    repo.git(&["config", "submodule.lib.active", "true"]);
+    // As git leaves one that is not initialised, here in repo's own checkout; a fetch refuses one without it.
+    std::fs::create_dir(format!("{}/lib", repo.path)).unwrap();
+
+    let git_dir = repo.git(&["-C", tree, "rev-parse", "--absolute-git-dir"]);
+    let modules = format!("{}/modules/lib", git_dir.trim());
+    repo.git(&["clone", "--quiet", "--bare", "--filter=blob:none", &format!("file://{}", library.path), &modules]);
+    for args in [
+        &["config", "core.bare", "false"][..],
+        &["config", "core.worktree", &format!("{tree}/lib")],
+        &["remote", "set-url", "origin", url],
+    ] {
+        repo.host.git(&modules, args).unwrap();
+    }
+    repo.git(&["rev-parse", "HEAD"]).trim().to_string()
+}
+
 /// An ssh played by a script on the Host's PATH: it records each call's arguments, one file per call, NUL-separated,
 /// and runs the command it was given with sh, here, as sshd would run it there. With FAKE_SSH_REFUSES_SHARED set in
 /// the host's environment it fails a call that shares a connection (ControlMaster=auto) as OpenSSH 10.0's client does
