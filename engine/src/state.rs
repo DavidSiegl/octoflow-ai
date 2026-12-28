@@ -142,11 +142,11 @@ pub struct RunState {
     /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
-    /// The commit publish pushed as the run's branch, which the pull request it then opened had as its head: a publish
-    /// resumed before that was open pushes over it alone, and by it the watch tells, as by the heads of its fix rounds
-    /// (WatchFix::pull_request_heads), that origin's branch was rewritten since. None until that push, for a run that
-    /// found nothing to publish, and for every run published before this field. A full commit id, held to one as base
-    /// is. Saved only when set.
+    /// The commit publish pushed as the run's branch, which the pull request it then opened had as its head: by it a
+    /// publish resumed before that was open tells what was taken off origin's branch since, and the watch, as by the
+    /// heads of its fix rounds (WatchFix::pull_request_heads), that origin's branch was rewritten. None until that
+    /// push, for a run that found nothing to publish, and for every run published before this field. A full commit id,
+    /// held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub published_commit: Option<String>,
     /// The run's own branch, saved just before the run makes it, so that a branch of its name which is not saved here

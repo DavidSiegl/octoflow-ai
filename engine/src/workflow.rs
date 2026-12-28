@@ -30,7 +30,6 @@ use crate::human::Human;
 use crate::interrupt::Interrupt;
 use crate::json::ValueExt;
 use crate::local_gate;
-use crate::origin_failure::origin_unreachable;
 use crate::origin_urls::url_shown;
 use crate::package_index::PackageIndexes;
 use crate::paths::file_name;
@@ -1610,18 +1609,14 @@ impl<'a> Workflow<'a> {
             self.rewrite_on_leak(&base, |host, base, branch| {
                 host.refuse_leaks(&wd, &format!("refs/heads/{branch}"), base, Scanned::Unpublished(&published), &leaks)
             })?;
+            // Before the merge, so that a refusal leaves the run's branch as the human knows it.
+            let over = self.commit_to_publish_over(&wd, &branch)?;
             let into = if self.state.opens_pull_request() { Some(self.base_branch()?) } else { None };
             if let Some(base_branch) = &into {
                 // A conflict is left to the human: the branch is pushed without the merge and the pull request says
                 // what conflicts.
                 self.merge_moved_base(&wd, &branch, base_branch)?;
             }
-            // An earlier orchestrator may have pushed already and stopped before the pull request was open. Where the
-            // human took that commit off the run's branch too, a push cannot bring it back.
-            let over = match self.state.published_commit.clone() {
-                Some(before) if self.host.is_ancestor(&wd, &before, &format!("refs/heads/{branch}"))? => Some(before),
-                _ => None,
-            };
             self.state.published_commit = Some(self.push_branch(&wd, &base, &leaks, over.as_deref())?);
             // Before the pull request is asked for, which can take long: a resume from there goes by it.
             self.save()?;
@@ -1870,13 +1865,111 @@ impl<'a> Workflow<'a> {
         Ok(published)
     }
 
+    /// The commit publish must push branch, the run's, over from wd (PushTo::over): the one origin's branch is at now,
+    /// where an earlier orchestrator pushed it before (RunState::published_commit). None at the first push, and where
+    /// origin's branch is gone and nothing it had is to come back.
+    ///
+    /// Errors: the run's branch still has a commit that was published and is not on origin's any more, which a push
+    /// would bring back, or it is not on top of origin's, either said with what the human can do; origin cannot be
+    /// asked, or git fails. Of a published commit this clone no longer has, nothing can be told to be coming back.
+    fn commit_to_publish_over(&self, wd: &str, branch: &str) -> Result<Option<String>, OrchestratorError> {
+        let Some(before) = &self.state.published_commit else { return Ok(None) };
+        let host = self.host;
+        let now = match self.reaching_origin(|| host.remote_branch_commit(&self.state.cwd, branch))? {
+            Some(now) if !host.has_commit(wd, &now)? => Some(self.fetch(branch)?),
+            now => now,
+        };
+        let on_top = match &now {
+            Some(now) => host.is_ancestor(wd, now, &format!("refs/heads/{branch}"))?,
+            None => true,
+        };
+        if on_top && now.as_ref() == Some(before) {
+            return Ok(now);
+        }
+        let base = self.fetch(&self.base_branch()?)?;
+        let brings_back =
+            host.has_commit(wd, before)? && self.holds_what_was_taken_off(wd, branch, before, now.as_deref(), &base)?;
+        if on_top && !brings_back {
+            return Ok(now);
+        }
+        Err(self.not_published_over(wd, branch, before, now.as_deref(), &base, brings_back)?)
+    }
+
+    /// Whether branch, the run's in the repository at wd, has a commit that before has, which publish pushed, and that
+    /// origin's branch, now at now, None for gone, has not. One that base has, where origin's base branch is, does not
+    /// count: the run started from it or merged it in, and it is public there. Errors: git's.
+    fn holds_what_was_taken_off(
+        &self,
+        wd: &str,
+        branch: &str,
+        before: &str,
+        now: Option<&str>,
+        base: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let taken_off: Vec<&str> = [before, "--not", base].into_iter().chain(now).collect();
+        let count =
+            |also_not: &[&str]| self.host.git(wd, &[&["rev-list", "--count"], taken_off.as_slice(), also_not].concat());
+        // Fewer are left without those the branch has too.
+        Ok(count(&[])? != count(&[&format!("refs/heads/{branch}")])?)
+    }
+
+    /// The error of a publish that commit_to_publish_over refuses, with its arguments and what it found: where origin's
+    /// branch is, and the two ways on, either of which a resume accepts. Errors: git's.
+    fn not_published_over(
+        &self,
+        wd: &str,
+        branch: &str,
+        before: &str,
+        now: Option<&str>,
+        base: &str,
+        brings_back: bool,
+    ) -> Result<OrchestratorError, OrchestratorError> {
+        let local = format!("refs/heads/{branch}");
+        let is_now = match now {
+            None => format!("is gone; the run pushed it at {before} before"),
+            Some(now) if now == before => format!("is at {now}, as the run pushed it before"),
+            Some(now) => format!("is no longer at {before}, the commit the run pushed there before: it is at {now}"),
+        };
+        let why = if brings_back { "still has commits that were taken off there" } else { "is not on top of that" };
+        let as_origins = match now {
+            Some(now) => format!(
+                "To go on from what {REMOTE} has, run `git reset --hard {now}` in {wd}, which leaves out what only the \
+                 run's branch has, and resume the run."
+            ),
+            None => "To leave it deleted, close the run.".to_string(),
+        };
+        // The newest commit origin's branch can be at for the run's to go on from it with nothing left to come back.
+        // Two branches that each merged the base share its commit too, which has none of the run's.
+        let with = now.filter(|_| !brings_back).unwrap_or(before);
+        // It fails where they share none: there is no such commit to name then.
+        let shared = self.host.git(wd, &["merge-base", "--all", &local, with]).unwrap_or_default();
+        let mut back_to = shared.lines().next();
+        for commit in shared.lines() {
+            if !self.host.is_ancestor(wd, commit, base)? {
+                back_to = Some(commit);
+                break;
+            }
+        }
+        let as_the_runs = back_to.map_or(String::new(), |commit| {
+            format!(
+                " To publish all the run's branch has all the same, run `git push --force {REMOTE} {}` in {}, which \
+                 puts {REMOTE}'s branch at that commit, without anything beyond it, and resume the run.",
+                shlex_quote(&format!("{commit}:{local}")),
+                self.state.cwd
+            )
+        });
+        Ok(OrchestratorError(format!(
+            "nothing was pushed: {REMOTE}'s {branch} {is_now}. The run's own {why}. {as_origins}{as_the_runs}"
+        )))
+    }
+
     /// Push the run's branch from wd, the run's work directory or a fix round's worktree, once the scan of its commits
-    /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; returns the commit pushed.
-    /// leaks_path is where the scan's report goes. over is the commit at which origin's branch must still be
-    /// (PushTo::over): for a fix round the one it answers, for publish the one an earlier orchestrator pushed, None at
-    /// its first push. A branch that is at another commit after the push is logged, since what it got meanwhile is not
-    /// on origin. A failure to track, or to read that commit, is only logged too: origin has the branch by then; and so
-    /// is a push over a commit that failed where origin has the branch all the same (through_all_the_same).
+    /// beyond base finds no secret (Host::push_branch), and have it track origin's branch; returns the commit pushed,
+    /// the one the branch is at once origin was asked what it has. leaks_path is where the scan's report goes. over is
+    /// the commit at which origin's branch must still be (PushTo::over): for a fix round the one it answers, for
+    /// publish commit_to_publish_over's. A branch that is at another commit after the push is logged, since what it got
+    /// meanwhile is not on origin. A failure to track, or to read that commit, is only logged too: origin has the
+    /// branch by then; and so is a push that failed where origin has the commit all the same (despite_failed_push).
     /// Errors: as rewrite_on_leak and published, nothing pushed; origin's URLs are not the run's; the push fails, the
     /// error saying where origin's branch is and what to do where that is not at over any more.
     fn push_branch(
@@ -1888,82 +1981,58 @@ impl<'a> Workflow<'a> {
     ) -> Result<String, OrchestratorError> {
         let published = self.published()?;
         self.rewrite_on_leak(base, |host, base, branch| {
-            let to = PushTo { branch, over };
-            let pushed = match (host.push_branch(wd, &self.state.cwd, to, base, leaks_path, &published), over) {
-                (Err(PushError::Failed(e)), Some(over)) => self.through_all_the_same(wd, over, branch, e)?,
-                (pushed, _) => pushed?,
-            };
+            let commit = host.git(wd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?.trim().to_string();
+            let to = PushTo { commit: &commit, branch, over };
+            match host.push_branch(wd, &self.state.cwd, to, base, leaks_path, &published) {
+                Err(PushError::Failed(e)) => self.despite_failed_push(to, e)?,
+                pushed => pushed?,
+            }
             if let Err(e) = host.track_origin_branch(wd, branch) {
                 self.human.log(&format!("pushed {branch}, but could not set its upstream to {REMOTE}'s branch: {e}"));
             }
             match host.branch_commit(wd, branch) {
-                Ok(Some(local)) if local != pushed => self.human.log(&format!(
-                    "{branch} moved to {local} during the push, which published {pushed}: what it got since is only local"
+                Ok(Some(local)) if local != commit => self.human.log(&format!(
+                    "{branch} moved to {local} during the push, which published {commit}: what it got since is only local"
                 )),
                 Ok(_) => {}
                 Err(e) => self.human.log(&format!("pushed {branch}, but could not read its commit after that: {e}")),
             }
-            Ok(pushed)
+            Ok(commit)
         })
     }
 
-    /// What became of the push of branch, the run's, from wd over the commit over, that failed with e: the commit
-    /// pushed where origin has it all the same, which is logged. So it is where origin has several push URLs and the
-    /// branch is at another commit at one of them, a mirror that is behind: git holds the lease against each, and
-    /// origin, asked where it is fetched from, is where the pull request is. That URL is left as it is.
+    /// Whether the push to went through although it failed with e: Ok where origin, asked once where it is fetched
+    /// from, has its branch at the commit pushed, which is logged. So it can be where another push URL of origin's
+    /// failed, a mirror that is down or whose branch is not at to.over, which git holds each URL to, and where the
+    /// connection broke once origin had the commit. A push URL that did not take it is left as it is.
     ///
-    /// Errors: e; followed, where origin's branch is not at over any more, by where it is and what to do. origin is
-    /// asked only now, not before the push, which itself goes by where the branch is (PushTo::over).
-    fn through_all_the_same(
-        &self,
-        wd: &str,
-        over: &str,
-        branch: &str,
-        e: OrchestratorError,
-    ) -> Result<String, OrchestratorError> {
-        // Tried again, an origin that cannot be reached would only hold the error up.
-        if origin_unreachable(&e) {
-            return Err(e);
-        }
-        let now = match self.reaching_origin(|| self.host.remote_branch_commit(&self.state.cwd, branch)) {
-            Ok(now) if now.as_deref() != Some(over) => now,
-            _ => return Err(e),
-        };
-        if let Some(now) =
-            now.as_ref().filter(|now| self.host.branch_commit(wd, branch).ok().flatten().as_ref() == Some(now))
-        {
+    /// Errors: e; followed, where origin's branch is not at to.over any more, by where it is and what a resume does.
+    fn despite_failed_push(&self, to: PushTo<'_>, e: OrchestratorError) -> Result<(), OrchestratorError> {
+        let PushTo { commit, branch, over } = to;
+        // Not through reaching_origin: where origin cannot be reached, asking again would only hold the error up.
+        let asked = self.require_origin().and_then(|()| self.host.remote_branch_commit(&self.state.cwd, branch));
+        let Ok(now) = asked else { return Err(e) };
+        if now.as_deref() == Some(commit) {
             self.human.log(&format!(
-                "pushed {branch}: {REMOTE} has it at {now}, but not every push URL of {REMOTE}'s took it, and those \
-                 that did not are left as they are: {e}"
+                "pushed {branch}: {REMOTE} has it at {commit}, though git failed; another push URL of {REMOTE}'s may \
+                 not have it, and is left as it is: {e}"
             ));
-            return Ok(now.clone());
+            return Ok(());
         }
-        let is_now = now.as_ref().map_or("gone".to_string(), |now| format!("at {now}"));
-        let (which, advice) = if self.state.phase == PUBLISH {
-            ("the commit the run pushed there before", self.how_to_publish_again(wd, over, branch, now.as_deref()))
+        let Some(over) = over.filter(|over| now.as_deref() != Some(*over)) else { return Err(e) };
+        let is_now = now.map_or("gone".to_string(), |now| format!("at {now}"));
+        let then = if self.state.phase == PUBLISH {
+            format!(
+                "{REMOTE}'s {branch} is no longer at {over}, the commit to push over: it is {is_now}. Resume the run: \
+                 it goes by where the branch is then, or says what to do."
+            )
         } else {
-            ("the commit the fix round answers", self.what_a_resume_drops(over, branch))
+            format!(
+                "{REMOTE}'s {branch} is no longer at {over}, the commit the fix round answers: it is {is_now}. {}",
+                self.what_a_resume_drops(over, branch)
+            )
         };
-        Err(OrchestratorError(format!(
-            "{e}\n{REMOTE}'s {branch} is no longer at {over}, {which}: it is {is_now}. {advice}"
-        )))
-    }
-
-    /// What the human can do for a run that pushed over as branch, in wd, before its pull request was open, where
-    /// origin's branch is at now since, None for gone.
-    fn how_to_publish_again(&self, wd: &str, over: &str, branch: &str, now: Option<&str>) -> String {
-        let by_origins = match now {
-            Some(now) => format!(
-                "To go on from what {REMOTE} has, without what was taken off, run `git fetch {REMOTE} {}` and \
-                 `git reset --hard {now}` in {wd} and resume the run.",
-                shlex_quote(branch)
-            ),
-            None => "To leave it deleted, close the run.".to_string(),
-        };
-        format!(
-            "It was changed since, so the run does not push there again. {by_origins} To publish all the run has, set \
-             {REMOTE}'s branch back to {over} and resume the run: it stays in phase {PUBLISH}."
-        )
+        Err(OrchestratorError(format!("{e}\n{then}")))
     }
 
     /// What a resume does to the fix round that answers head once the pull request is not open there any more

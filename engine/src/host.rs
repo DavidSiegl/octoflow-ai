@@ -503,10 +503,12 @@ impl From<OrchestratorError> for ExecError {
     }
 }
 
-/// Where Host::push_branch pushes the local branch, and over what.
+/// What Host::push_branch pushes, where, and over what.
 #[derive(Clone, Copy, Debug)]
 pub struct PushTo<'p> {
-    /// The local branch, and origin's of that name.
+    /// The commit pushed, by full id: the one the run's branch was at when the caller read it.
+    pub commit: &'p str,
+    /// origin's branch.
     pub branch: &'p str,
     /// The commit origin's branch must be at, by full id, for the push to go through: also a push that would be a
     /// fast-forward of what it is at instead is refused, as one of a branch that was reset, whose commits taken off the
@@ -1083,17 +1085,17 @@ pub trait Host {
         numstat(&out)
     }
 
-    /// Push the commit the local branch to names is at when this is called to origin's branch, and return its id,
-    /// once scan_secrets finds no secret in what that commit would publish; base and report_path are as scan_secrets
-    /// takes them. A commit the branch gets after the call began stays local, and so does every tag, whatever
-    /// push.followTags says. The branch's upstream is left as it is (track_origin_branch). The push, and so a pre-push
-    /// hook, which is given `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the
-    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. published is what origin has, asked
-    /// just before; the URLs it was asked at are what origin_urls must give in cwd once the scan is done, right before
-    /// the push. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge, origin's
-    /// URLs are others (OriginUrls::changed_to) or the push fails, as one that is no fast-forward does, and one of a
-    /// branch of origin's that is not at to.over; nothing is pushed then, but where origin has several push URLs those
-    /// git did not fail for have the commit.
+    /// Push to.commit to origin's branch, once scan_secrets finds no secret in what that commit would publish; base and
+    /// report_path are as scan_secrets takes them. Every tag stays local, whatever push.followTags says. The branch's
+    /// upstream is left as it is (track_origin_branch). The push, and so a pre-push hook, which is given
+    /// `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the checkout cwd is a
+    /// worktree of, is where a relative origin URL is resolved. published is what origin has, asked just before; the
+    /// URLs it was asked at are what origin_urls must give in cwd once the scan is done, right before the push.
+    ///
+    /// Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge, origin's URLs are
+    /// others (OriginUrls::changed_to) or the push fails, as one that is no fast-forward does, and one of a branch of
+    /// origin's that is not at to.over. Nothing is pushed then, but for a push git itself failed: origin may have the
+    /// commit all the same, as where another of its push URLs failed or the connection broke after it.
     fn push_branch(
         &self,
         cwd: &str,
@@ -1102,10 +1104,8 @@ pub trait Host {
         base: &str,
         report_path: &str,
         published: &Published,
-    ) -> Result<String, PushError> {
-        let (PushTo { branch, over }, origin) = (to, &published.urls);
-        let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
-        let commit = commit.trim();
+    ) -> Result<(), PushError> {
+        let (PushTo { commit, branch, over }, origin) = (to, &published.urls);
         self.refuse_leaks(cwd, commit, base, Scanned::Unpublished(published), report_path)?;
         let push_url = if cwd == checkout { None } else { worktree_push_setting(self, origin, checkout)? };
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
@@ -1128,7 +1128,7 @@ pub trait Host {
             return Err(PushError::Failed(changed));
         }
         git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
-        Ok(commit.to_string())
+        Ok(())
     }
 
     /// Why no gitleaks that scan_secrets and scan_text can rely on runs here; None when one does. Its help, not its

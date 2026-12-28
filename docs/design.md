@@ -688,11 +688,17 @@ the branch, and the round's push takes them along. A round's push goes through o
 head the round answers, which git checks as it pushes (`PushTo::over`, a lease), and only as a fast-forward of it, so it
 never rewrites the branch. Where someone pushed to the branch, reset it or deleted it while the round was under way, the
 round is not pushed and the run fails, its error saying where the branch is now, and a resume drops the round as above.
-A round does not start while `origin`'s branch is not at the head the look saw: the watch looks again. Where `origin`
-has several push URLs, git holds each to that commit. A round whose commit `origin` has, asked where it is fetched from,
-counts as pushed, and a mirror that was at another commit is left there, which the log says. A `publish` resumed after
-its push and before its pull request was open pushes the same way, over the commit it pushed before
-(`published_commit`), unless you took that off the run's branch too, as its error tells how to.
+Before the watch records a new round it asks where `origin`'s branch is, and where that is not at the head the look saw
+it looks again instead; a branch that is gone ends the run with the fetch's error. A round an earlier orchestrator left
+is taken up without that check. A push git failed counts as done where `origin`, asked once where it is fetched from,
+has the commit pushed: with several push URLs git holds each to the commit pushed over, and one that is down or at
+another commit is left as it is, which the log says.
+
+A `publish` resumed before its pull request was open, whose earlier push was saved (`published_commit`), first asks
+where `origin`'s branch is now, and pushes only over that commit. It pushes nothing where the run's branch is not on top
+of it, or still has a commit that was published and is on neither that branch nor the base branch any more, since the
+push would bring that back; its error says where the branch is and the ways on. A branch that is gone is made again only
+if the run's has no such commit. Of a published commit the clone no longer has, it cannot tell that.
 
 **Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or

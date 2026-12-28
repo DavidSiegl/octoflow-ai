@@ -109,7 +109,7 @@ fn pushes_scan_first_and_land_on_its_origin() {
     host.push_branch(
         "/proj",
         "/proj",
-        PushTo { branch: "orchestrator/x", over: None },
+        PushTo { commit: "c1", branch: "orchestrator/x", over: None },
         "abc123",
         "/r/leaks.json",
         &published,
@@ -131,9 +131,14 @@ fn pushes_scan_first_and_land_on_its_origin() {
         fingerprint: "c0ffee:limiter.py:github-pat:3".into(),
     }];
     host.state().branches.insert("b".to_string(), "c2".to_string());
-    let Err(PushError::Leaks(found)) =
-        host.push_branch("/proj", "/proj", PushTo { branch: "b", over: None }, "abc123", "/r/leaks.json", &published)
-    else {
+    let Err(PushError::Leaks(found)) = host.push_branch(
+        "/proj",
+        "/proj",
+        PushTo { commit: "c2", branch: "b", over: None },
+        "abc123",
+        "/r/leaks.json",
+        &published,
+    ) else {
         panic!("no leak")
     };
     assert_eq!(found.leaks[0].commit, "c2");
@@ -364,7 +369,7 @@ fn push_branch_scans_and_lands_the_branch_s_commit() {
     host.push_branch(
         "/proj",
         "/proj",
-        PushTo { branch: "orchestrator/x", over: None },
+        PushTo { commit: "abc123", branch: "orchestrator/x", over: None },
         "base0",
         "/r/leaks.json",
         &published,

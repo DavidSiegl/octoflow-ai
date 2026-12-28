@@ -251,7 +251,7 @@ impl<'a> Workflow<'a> {
     ///
     /// Errors: gitleaks or, with the gate, its tools cannot run here; the worktree cannot be opened; gh cannot be used
     /// for the checks or the replies (GhError::Unusable); a turn's, a quality round's or git's errors; origin's branch
-    /// no longer at the round's head, nothing pushed, after which a resume drops the round (through_all_the_same); a
+    /// no longer at the round's head, nothing pushed, after which a resume drops the round (despite_failed_push); a
     /// merge that still holds conflict markers, and a secret in the round's commits, both left local, the error saying
     /// what to do before a resume; post_replies'; saving fails.
     pub(super) fn fix_round(&mut self, url: &str, threads: &[ReviewThread]) -> Outcome<()> {

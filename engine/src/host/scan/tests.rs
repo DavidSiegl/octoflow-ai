@@ -73,10 +73,13 @@ pub(in crate::host) fn published(host: &ProcessHost, cwd: &str, commit: &str) ->
     host.published(cwd, commit, &origin).unwrap_or_else(|e| panic!("{cwd}: {e}"))
 }
 
-/// Host::push_branch from the checkout at cwd, to origin by the URLs it has now.
+/// Host::push_branch of the commit branch is at from the checkout at cwd, to origin by the URLs it has now; returns
+/// that commit.
 fn push_to_origin(host: &ProcessHost, cwd: &str, branch: &str, base: &str, report: &str) -> Result<String, PushError> {
     let published = published(host, cwd, &format!("refs/heads/{branch}"));
-    host.push_branch(cwd, cwd, PushTo { branch, over: None }, base, report, &published)
+    let commit = host.branch_commit(cwd, branch)?.expect("the branch");
+    host.push_branch(cwd, cwd, PushTo { commit: &commit, branch, over: None }, base, report, &published)?;
+    Ok(commit)
 }
 
 /// The scan's setup: a repository whose base holds a.txt, pushed to a bare origin outside it, and a Host
@@ -624,14 +627,15 @@ fn push_branch_over_a_commit_pushes_only_onto_that_one_and_only_what_is_on_top_o
         };
         let (host, cwd) = (&s.repo.host, &s.repo.path);
         let report = format!("{}/leaks.json", s.run_dir);
-        let to = PushTo { branch: "x", over: Some(&over) };
+        let commit = host.branch_commit(cwd, "x").unwrap().unwrap();
+        let to = PushTo { commit: &commit, branch: "x", over: Some(&over) };
 
         let pushed = host.push_branch(cwd, cwd, to, s.repo.base(), &report, &published(host, cwd, "refs/heads/x"));
 
         let case = format!("on top: {on_top}, refused for {refused_for:?}, {there:?}");
         let at_origin = host.remote_branch_commit(cwd, "x").unwrap();
         match refused_for {
-            None => assert_eq!((pushed.as_ref().ok(), pushed.is_ok()), (at_origin.as_ref(), true), "{case}"),
+            None => assert_eq!((pushed, at_origin), (Ok(()), Some(commit)), "{case}"),
             Some(why) => {
                 let Err(PushError::Failed(e)) = pushed else { panic!("{case}: {pushed:?}") };
                 assert!(e.0.contains(why), "{case}: {e}");
@@ -1625,7 +1629,8 @@ fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done()
     r.git(&["worktree", "add", "--quiet", "-b", "x", &tree]);
     let report = format!("{}/leaks-publish.json", s.run_dir);
     let published = r.host.published(&r.path, "x", &origin).unwrap();
-    let push = || r.host.push_branch(&tree, &r.path, PushTo { branch: "x", over: None }, r.base(), &report, &published);
+    let to = PushTo { commit: r.base(), branch: "x", over: None };
+    let push = || r.host.push_branch(&tree, &r.path, to, r.base(), &report, &published);
     s.mode(&format!("runs:git -C '{tree}' config --worktree remote.origin.pushurl '{other}'"));
 
     let Err(PushError::Failed(e)) = push() else { panic!("pushed to {other}") };
@@ -1634,5 +1639,6 @@ fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done()
     assert_eq!(r.git(&["ls-remote", "--heads", &other, "x"]), "");
     s.mode("clean");
     r.host.git(&tree, &["config", "--worktree", "--unset", "remote.origin.pushurl"]).unwrap();
-    assert_eq!(push(), Ok(r.base().to_string()));
+    assert_eq!(push(), Ok(()));
+    assert!(r.git(&["ls-remote", "--heads", &s.origin, "x"]).starts_with(r.base()));
 }
