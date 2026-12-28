@@ -33,13 +33,16 @@ struct Hidden {
     origin_shown: bool,
 }
 
-/// proc, argv run on host, a git in cwd or a script that runs git there, with its standard error as it may be shown and
-/// saved: where it failed and may have shown a login (hidden), known_words's and a sentence that names shown as what to
-/// run by hand for the rest. shown is argv, or, of a script that runs one git command to tell of, that command. A
-/// failure keeps git's words where the URLs looked at could all be read and none may have a login; and where the
-/// command can have named no URL. Looked at are the project's and, but for a command that reaches a remote (REACHING)
-/// or may go on to submodules (Settings::may_go_on_to_submodules), those of each submodule in the index that is checked
-/// out. One that may go on to submodules keeps git's words only in a project that has and had none.
+/// proc, argv run on host, a git in cwd or a script that runs git on the repository cwd is in, there or from another
+/// directory, with its standard error as it may be shown and saved: where it failed and may have shown a login
+/// (hidden), known_words's and a sentence that names shown as what to run by hand for the rest. shown is argv, or, of a
+/// script that runs one git command to tell of, that command. A failure keeps git's words where the URLs looked at
+/// could all be read and none may have a login; and where the command can have named no URL. Looked at are the
+/// project's and, but for a command that reaches a remote (REACHING) or may go on to submodules
+/// (Settings::may_go_on_to_submodules), those of each submodule in the index that is checked out. One that may go on to
+/// submodules keeps git's words only where no submodule is in the index, nor in any commit that a ref, a HEAD or what
+/// the command names reaches by the parents argv's git goes by (Parents::of): for a fetch, which a script runs, those
+/// of the clone's grafts file.
 pub(crate) fn hiding_logins<H: Host + ?Sized, T>(
     host: &H,
     cwd: &str,
@@ -225,8 +228,8 @@ found=$({ { git ls-files --stage || [ $? -eq 128 ]; } && printf '%s\n' "$commits
 } | grep -m1 -oE '^(:[0-7]+ )?:?160000 |^failed$')
 case "$?$found" in 1) echo none ;; 0*160000*) echo some ;; esac"#;
 
-/// Whether the project of the checkout cwd is in has a submodule that a git there may go on to: now, or in any commit of
-/// the clone or of those that revisions reach, by parents. Unread where the look failed or ran out of time.
+/// Whether the project of the checkout cwd is in has a submodule that a git there may go on to: in the index, or in any
+/// commit that a ref, a HEAD or one of revisions reaches by parents. Unread where the look failed or ran out of time.
 fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, parents: Parents, revisions: &[&str]) -> Result<bool, Unread> {
     let script = parents.in_sh() + ANY_SUBMODULE;
     let argv = [&["sh", "-c", &script, "_", cwd], revisions].concat();

@@ -326,12 +326,14 @@ and names the command to run by hand to see it. So does an error of the lookup o
 
 - where a `url.<base>.insteadOf` or `pushInsteadOf` setting has a login, whichever URL it is for, or, in a partial
   clone, the URL of another remote it fetches from;
-- in a project that has a submodule, whose own URLs the run does not look at then, or has had one in any commit of the
-  clone: for a fetch, for whatever merges (`git merge`, `git merge-tree`, and the `git log --diff-merges=remerge` before
-  a scan for secrets), for a push when `push.recurseSubmodules` or `submodule.recurse` is set, to `false` too, and for
-  every other git command but an `ls-remote` when `submodule.recurse` is. A merge that ends in conflicts is no error
-  here: the run names the files. The same holds in a project that never had one where the run cannot tell: in a clone
-  that lacks trees, as one made with `--filter=tree:0` does, or whose history is too long to search in a minute;
+- in a project that has a submodule, whose own URLs the run does not look at then, or has had one in any commit that a
+  ref of the clone, or what the command names, reaches: for a fetch, for whatever merges (`git merge`, `git merge-tree`,
+  and the `git log --diff-merges=remerge` before a scan for secrets), for a push when `push.recurseSubmodules` or
+  `submodule.recurse` is set, to `false` too, and for every other git command but an `ls-remote` when
+  `submodule.recurse` is. A merge that ends in conflicts is no error here: the run names the files. The same holds in a
+  project that never had one where the run cannot tell: in a clone that lacks trees, as one made with `--filter=tree:0`
+  does, or whose history is too long to search in a minute. For a fetch, and with `submodule.recurse` set for some of
+  the run's other git commands, commits that `.git/info/grafts` cuts off do not count, and those it joins on do;
 - when `submodule.recurse` is not set, for any git command but a fetch, an `ls-remote`, a push or one that merges, as
   git may run a `git status` in each submodule that is checked out: where a submodule that is a partial clone has a
   login in one of its own URLs or settings, or where the run cannot look at a submodule;

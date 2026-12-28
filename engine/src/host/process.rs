@@ -37,11 +37,11 @@ const SSH_UNSHARED: [&str; 2] = ["ControlMaster=no", "ControlPath=none"];
 /// The name of a control directory: this prefix, then 8 characters of its own, as mkdtemp names one.
 const SSH_DIR_PREFIX: &str = "octoflow-ssh-";
 
-/// What ProcessHost adds to a git command of the engine's own, one whose argv starts with git, and Parents::in_sh to
-/// those of a script, so that what it says of the commits' ancestry, and what it pushes, goes by the parents the
-/// commits were made with: a variable, as (name, value), that leaves out the clone's grafts file, by naming one that
-/// cannot exist, and options that leave out its commit-graph and its packs' bitmaps, from which git takes what a commit
-/// reaches, unchecked.
+/// What ProcessHost adds to a git command of the engine's own, one whose argv starts with git, and Parents::in_sh, for
+/// AsMade alone, to those of a script, so that what it says of the commits' ancestry, and what it pushes, goes by the
+/// parents the commits were made with: a variable, as (name, value), that leaves out the clone's grafts file, by naming
+/// one that cannot exist, and options that leave out its commit-graph and its packs' bitmaps, from which git takes what
+/// a commit reaches, unchecked.
 ///
 /// A gc under the variable would delete the history that only the grafts file keeps, so the options also keep git from
 /// starting one. They do not reach a `git gc` that a hook of the user's runs itself, which inherits the variable. A
