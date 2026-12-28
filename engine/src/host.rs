@@ -532,7 +532,8 @@ impl From<PushError> for OrchestratorError {
 /// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
 /// machine, reads each commit as it was made, whatever `git replace` says of it in the clone. A git command, one whose
 /// argv starts with git, also goes by the parents the commit was made with, whatever the clone's grafts file,
-/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither.
+/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither, unless the script
+/// has it so (process::git_by_true_parents).
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -2283,8 +2284,8 @@ fn clean_directories<H: Host + ?Sized>(
 pub(crate) fn git_diff<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Vec<u8>, OrchestratorError> {
     // --no-relative: under the user's diff.relative, a diff run in a subdirectory lists only that subdirectory's
     // files, named relative to it, so that a top_literal pathspec for a file elsewhere matches nothing.
-    // --submodule=short: under the user's diff.submodule, a patch is made in the submodule's repository, whose URLs
-    // nothing looks at (origin_urls::hiding_logins).
+    // --submodule=short: under the user's diff.submodule, git makes a patch in the submodule's repository; with it, it
+    // opens none for that (origin_urls::Settings::may_go_on_to_submodules).
     let mut argv = vec!["-c", "core.quotePath=false", "diff", "--no-relative", "--submodule=short"];
     argv.extend(args);
     host.git_verbatim(cwd, &argv)

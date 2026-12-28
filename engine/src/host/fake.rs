@@ -1025,7 +1025,7 @@ impl Host for FakeHost {
         // that read their standard input or tell what may be shown of a failure (origin_urls::hiding_logins).
         // No checkout has a submodule.
         let submodules = match argv {
-            ["sh", "-c", ANY_SUBMODULE, ..] => Some("none\n"),
+            ["sh", "-c", script, ..] if script.ends_with(ANY_SUBMODULE) => Some("none\n"),
             ["sh", "-c", SUBMODULES_CHECKED_OUT, ..] => Some(""),
             _ => None,
         };

@@ -1,6 +1,7 @@
 //! What a host's git says of the URLs it reaches origin by (crate::origin_urls), and what a failed git's words show
 //! where one of them holds a login.
 
+use super::process::git_by_true_parents;
 use super::{checked, command_text, git_argv, Completed, Host, DEFAULT_TIMEOUT};
 use crate::constants::REMOTE;
 use crate::error::OrchestratorError;
@@ -203,6 +204,9 @@ fn opens_no_repository<H: Host + ?Sized>(host: &H, cwd: &str) -> bool {
 /// that git cannot read is taken for an empty one, as no git goes on by it either; `git diff-tree`, which would stop at
 /// it and needs none, is given a path that has none. A merge is compared with its first parent alone: what it has from
 /// another is in a commit of that one's.
+///
+/// It is to run after git_by_true_parents, or it misses the commits that the clone's grafts file or commit-graph hides,
+/// which a git of the engine's own reads all the same.
 pub(super) const ANY_SUBMODULE: &str = r#"top=$(git -C "$1" rev-parse --show-toplevel) ||
   { [ $? -eq 128 ] && top=$1; } || exit 1
 cd -- "$top" && shift || exit 1
@@ -213,15 +217,16 @@ for name; do
 done
 commits=$(git rev-list --all "$@" --) || exit 1
 found=$({ { git ls-files --stage || [ $? -eq 128 ]; } && printf '%s\n' "$commits" |
-  GIT_INDEX_FILE=/nonexistent/index git diff-tree --stdin --no-commit-id --root -r --raw --no-renames \
-    --diff-merges=first-parent --ignore-submodules=none || echo failed
+  { export GIT_INDEX_FILE=/nonexistent/index; git diff-tree --stdin --no-commit-id --root -r --raw --no-renames \
+    --diff-merges=first-parent --ignore-submodules=none; } || echo failed
 } | grep -m1 -oE '^(:[0-7]+ )?:?160000 |^failed$')
 case "$?$found" in 1) echo none ;; 0*160000*) echo some ;; esac"#;
 
 /// Whether the project of the checkout cwd is in has a submodule that a git there may go on to: now, or in any commit of
 /// the clone or of those that revisions reach. Unread where the look failed or ran out of time.
 fn has_submodules<H: Host + ?Sized>(host: &H, cwd: &str, revisions: &[&str]) -> Result<bool, Unread> {
-    let argv = [&["sh", "-c", ANY_SUBMODULE, "_", cwd], revisions].concat();
+    let script = git_by_true_parents() + ANY_SUBMODULE;
+    let argv = [&["sh", "-c", &script, "_", cwd], revisions].concat();
     match host.run_verbatim(&argv, None, DEFAULT_TIMEOUT) {
         Ok(proc) if proc.stdout == b"none\n" => Ok(false),
         Ok(proc) if proc.stdout == b"some\n" => Ok(true),

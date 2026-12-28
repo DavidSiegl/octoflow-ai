@@ -5,6 +5,7 @@
 //! tests, origin_changed.rs).
 
 use super::*;
+use crate::host::scan::tests::NO_PARENTS;
 use crate::host::tests::{
     commit_partial_submodule, environment, host_refused_by_ssh, host_with_tools, put, refusing_server, tool, Repo,
 };
@@ -571,6 +572,29 @@ fn a_submodule_is_found_wherever_the_clone_has_one() {
     commit(&repo, "the merge");
     repo.git(&["switch", "--quiet", "main"]);
     assert_eq!(has_submodules(&repo.host, &repo.path, &[]), Ok(true), "in a merge, and in neither of its parents");
+
+    // The commit that drops the submodule has no parents by what the clone keeps beside its commits.
+    let cut_off = ["grafts", "commit-graph"].map(|by| {
+        let repo = new();
+        add(&repo);
+        commit(&repo, "with it");
+        repo.git(&["rm", "--quiet", "--cached", "lib"]);
+        commit(&repo, "without it");
+        let without = repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+        commit(&repo, "on top of it");
+        if by == "grafts" {
+            repo.put(".git/info/grafts", &format!("{without}\n"));
+        } else {
+            repo.git(&["-c", "core.commitGraph=true", "commit-graph", "write", "--reachable"]);
+            let graph = format!("{}/.git/objects/info/commit-graph", repo.path);
+            repo.host.check(&["python3", "-c", NO_PARENTS, &graph, &without], None, 60).unwrap();
+        }
+        let list = "git -C \"$1\" rev-list --all 2>/dev/null";
+        let by_it = repo.host.check(&["sh", "-c", list, "_", &repo.path], None, 60).unwrap();
+        assert_eq!(by_it.lines().skip(1).collect::<Vec<_>>(), [&without], "{by}");
+        (by, has_submodules(&repo.host, &repo.path, &[]))
+    });
+    assert_eq!(cut_off, [("grafts", Ok(true)), ("commit-graph", Ok(true))]);
 }
 
 /// `git rev-list` would leave out what a range starts at, and all before it.
