@@ -132,7 +132,7 @@ impl<'a> Workflow<'a> {
         let leaks_path = self.state.leaks_path("snapshot");
         match self.host.refuse_leaks(&work_dir, &snapshot, &base, Scanned::SinceBase, &leaks_path) {
             Ok(()) => {}
-            Err(PushError::Failed(e)) => return Err(e.into()),
+            Err(PushError::Failed(e) | PushError::ByGit(e)) => return Err(e.into()),
             Err(PushError::Leaks(found)) => return Ok((self.leak_report(n, q, &found), None)),
         }
         let built_in_pin = self.state.built_in_gate_pin.clone().unwrap_or_else(|| local_gate::BUILT_IN_PIN.to_string());

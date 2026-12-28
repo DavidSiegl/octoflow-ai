@@ -336,13 +336,12 @@ fn a_failing_check_is_fixed_pushed_and_the_watch_goes_on_to_done() {
     let checks = f.host.state().files[&checks_path].clone();
     assert!(checks.contains("## build") && checks.contains("error[E0308]: mismatched types"), "{checks}");
 
-    // In a worktree of the run's branch, committed on top and pushed plainly, never forced.
+    // In a worktree of the run's branch, committed on top and pushed over the head it answers, never forced.
     let calls = git_calls(&f);
     assert!(calls.contains(&strings(&["worktree", "add", "--quiet", &tree, BRANCH])), "{calls:?}");
     let body = format!("Fix round 1 of run {RUN_ID}.");
     assert!(calls.contains(&strings(&["commit", "--quiet", "-m", "Fix failing check build", "-m", &body])));
-    assert_eq!(pushes(&f), [push_of(PUBLISHED, BRANCH), push_of(FIXED, BRANCH)]);
-    assert!(calls.iter().flatten().all(|arg| !arg.starts_with("--force")), "{calls:?}");
+    assert_eq!(pushes(&f), [push_of(PUBLISHED, BRANCH), push_over(PUBLISHED, FIXED, BRANCH)]);
     assert!(!f.host.state().worktrees.contains_key(&tree));
 
     let saved = f.saved();
@@ -521,6 +520,7 @@ pub(super) fn mid_fix(cause: FixCause, answers: Vec<Result<WatchedPr, GhError>>,
     state.error = Some("interrupted".into());
     state.watch_fixes = vec![WatchFix { cause, ..round(PUBLISHED, None) }];
     let host = Rc::new(FakeHost::new(Some(PUBLISHED), "main"));
+    host.state().remote.insert(BRANCH.into(), PUBLISHED.into());
     let path = format!("/proj/{WORKTREES_DIR}/{}", state.key());
     if tree {
         state.worktree = Some(path.clone());
@@ -540,7 +540,7 @@ fn a_resume_mid_fix_finishes_the_round_while_the_head_is_the_one_it_answers() {
     f.put(&format!("{}/watch-fix-1-checks.md", f.state.dir()), "# Failed checks");
     f.play("build", vec![fix_turn(&f, 1)]);
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
-    assert_eq!(pushes(&f), [push_of(FIXED, BRANCH)]);
+    assert_eq!(pushes(&f), [push_over(PUBLISHED, FIXED, BRANCH)]);
     assert_eq!(f.host.state().watch_calls, [URL, URL]);
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));
 }
@@ -690,6 +690,7 @@ fn a_round_whose_commit_cannot_be_read_pushes_nothing_and_a_resume_finishes_it()
 
     f.host.state().before_git = None;
     f.host.state().head = Some(FIXED.into());
+    f.host.state().ancestors.insert((PUBLISHED.into(), FIXED.into()));
     f.state = RunState::from_saved(&f.saved()).unwrap();
     assert_eq!(f.workflow(f.as_saved()).run(), verdict(APPROVE));
     assert_eq!(f.saved()["watch_fixes"][0]["ended"], serde_json::json!({"pushed": FIXED}));

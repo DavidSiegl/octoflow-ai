@@ -503,13 +503,29 @@ impl From<OrchestratorError> for ExecError {
     }
 }
 
+/// What Host::push_branch pushes, where, and over what.
+#[derive(Clone, Copy, Debug)]
+pub struct PushTo<'p> {
+    /// The commit pushed, by full id: the one the run's branch was at when the caller read it.
+    pub commit: &'p str,
+    /// origin's branch.
+    pub branch: &'p str,
+    /// The commit origin's branch must be at, by full id, for the push to go through: also a push that would be a
+    /// fast-forward of what it is at instead is refused, as one of a branch that was reset, whose commits taken off the
+    /// push would bring back. None for wherever it is, or for no such branch yet.
+    pub over: Option<&'p str>,
+}
+
 /// Why a push of a run's work did not happen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PushError {
     /// The secret scan found secrets in what the push would publish.
     Leaks(LeaksFound),
-    /// The scan could not judge, or the push failed.
+    /// git was not asked to push: the scan could not judge, or something else had to hold first.
     Failed(OrchestratorError),
+    /// git's own push failed. origin may have the commit all the same, as where another of its push URLs failed or the
+    /// connection broke after it.
+    ByGit(OrchestratorError),
 }
 
 impl From<OrchestratorError> for PushError {
@@ -522,7 +538,7 @@ impl From<PushError> for OrchestratorError {
     fn from(e: PushError) -> OrchestratorError {
         match e {
             PushError::Leaks(leaks) => OrchestratorError(leaks.to_string()),
-            PushError::Failed(e) => e,
+            PushError::Failed(e) | PushError::ByGit(e) => e,
         }
     }
 }
@@ -532,7 +548,8 @@ impl From<PushError> for OrchestratorError {
 /// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
 /// machine, reads each commit as it was made, whatever `git replace` says of it in the clone. A git command, one whose
 /// argv starts with git, also goes by the parents the commit was made with, whatever the clone's grafts file,
-/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither.
+/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither, unless the script
+/// has it so (process::Parents::in_sh).
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -721,7 +738,7 @@ pub trait Host {
     /// (origin_urls::hiding_logins).
     fn git_run(&self, cwd: &str, args: &[&str], timeout: u64) -> Result<Completed, OrchestratorError> {
         let argv = git_argv(cwd, args);
-        Ok(hiding_logins(self, cwd, &argv, self.run(&argv, None, timeout)?))
+        Ok(hiding_logins(self, cwd, &argv, &argv, self.run(&argv, None, timeout)?))
     }
 
     /// git_run, with the output verbatim, as run_verbatim gives it.
@@ -732,7 +749,7 @@ pub trait Host {
         timeout: u64,
     ) -> Result<Completed<Vec<u8>>, OrchestratorError> {
         let argv = git_argv(cwd, args);
-        Ok(hiding_logins(self, cwd, &argv, self.run_verbatim(&argv, None, timeout)?))
+        Ok(hiding_logins(self, cwd, &argv, &argv, self.run_verbatim(&argv, None, timeout)?))
     }
 
     /// Fetch the branch from origin into its remote-tracking ref (tracking_ref) and return the commit it is at. Use
@@ -1072,39 +1089,48 @@ pub trait Host {
         numstat(&out)
     }
 
-    /// Push the commit the local branch is at when this is called to origin's branch of that name, and return its id,
-    /// once scan_secrets finds no secret in what that commit would publish; base and report_path are as scan_secrets
-    /// takes them. A commit the branch gets after the call began stays local, and so does every tag, whatever
-    /// push.followTags says. The branch's upstream is left as it is (track_origin_branch). The push, and so a pre-push
-    /// hook, which is given `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the
-    /// checkout cwd is a worktree of, is where a relative origin URL is resolved. published is what origin has, asked
-    /// just before; the URLs it was asked at are what origin_urls must give in cwd once the scan is done, right before
-    /// the push. Errors: PushError::Leaks with what the scan found, or PushError::Failed when it cannot judge, origin's
-    /// URLs are others (OriginUrls::changed_to) or the push fails, as one that is no fast-forward does; nothing is
-    /// pushed then.
+    /// Push to.commit to origin's branch, once scan_secrets finds no secret in what that commit would publish; base and
+    /// report_path are as scan_secrets takes them. Every tag stays local, whatever push.followTags says. The branch's
+    /// upstream is left as it is (track_origin_branch). The push, and so a pre-push hook, which is given
+    /// `<commit id>^{commit}` as the local ref's name, runs in cwd; checkout, cwd itself or the checkout cwd is a
+    /// worktree of, is where a relative origin URL is resolved. published is what origin has, asked just before; the
+    /// URLs it was asked at are what origin_urls must give in cwd once the scan is done, right before the push.
+    ///
+    /// Errors, nothing pushed: PushError::Leaks with what the scan found; PushError::Failed when it cannot judge,
+    /// origin's URLs are others (OriginUrls::changed_to) or to.commit is not on top of to.over. PushError::ByGit when
+    /// the push fails, as one that is no fast-forward does, and one of a branch of origin's that is not at to.over.
     fn push_branch(
         &self,
         cwd: &str,
         checkout: &str,
-        branch: &str,
+        to: PushTo<'_>,
         base: &str,
         report_path: &str,
         published: &Published,
-    ) -> Result<String, PushError> {
-        let origin = &published.urls;
-        let commit = self.git(cwd, &["rev-parse", "--verify", &format!("refs/heads/{branch}")])?;
-        let commit = commit.trim();
+    ) -> Result<(), PushError> {
+        let (PushTo { commit, branch, over }, origin) = (to, &published.urls);
         self.refuse_leaks(cwd, commit, base, Scanned::Unpublished(published), report_path)?;
         let push_url = if cwd == checkout { None } else { worktree_push_setting(self, origin, checkout)? };
         // `^{commit}` has git read the id as the commit's: a bare one it first looks up as the name of a ref.
         let refspec = format!("{commit}^{{commit}}:refs/heads/{branch}");
+        let lease = over.map(|over| format!("--force-with-lease=refs/heads/{branch}:{over}"));
+        // git takes a lease that holds for a leave to force the push too, so that it is a fast-forward is seen to here.
+        if let Some(over) = over {
+            if !self.is_ancestor(cwd, over, commit)? {
+                return Err(PushError::Failed(OrchestratorError(format!(
+                    "nothing was pushed to {REMOTE}'s {branch}: {commit} is not on top of {over}, the commit to push \
+                     over, so it would be a non-fast-forward"
+                ))));
+            }
+        }
         let mut args: Vec<&str> = push_url.iter().flat_map(|setting| ["-c", setting.as_str()]).collect();
-        args.extend(["push", "--quiet", "--no-follow-tags", REMOTE, &refspec]);
+        args.extend(["push", "--quiet", "--no-follow-tags"]);
+        args.extend(lease.as_deref());
+        args.extend([REMOTE, &refspec]);
         if let Some(changed) = origin.changed_to(read_origin_urls(self, cwd, checkout)?.as_ref(), cwd) {
             return Err(PushError::Failed(changed));
         }
-        git_timed(self, cwd, &args, NETWORK_TIMEOUT)?;
-        Ok(commit.to_string())
+        git_timed(self, cwd, &args, NETWORK_TIMEOUT).map(drop).map_err(PushError::ByGit)
     }
 
     /// Why no gitleaks that scan_secrets and scan_text can rely on runs here; None when one does. Its help, not its
@@ -2004,7 +2030,19 @@ pub(crate) fn checked_git<H: Host + ?Sized, T>(
     argv: &[&str],
     proc: Completed<T>,
 ) -> Result<T, OrchestratorError> {
-    checked(host, argv, hiding_logins(host, cwd, argv, proc))
+    checked_script(host, cwd, argv, argv, proc)
+}
+
+/// checked_git for a script, argv, that runs one git command to tell of, git: its error names that in place of the
+/// script.
+fn checked_script<H: Host + ?Sized, T>(
+    host: &H,
+    cwd: &str,
+    argv: &[&str],
+    git: &[&str],
+    proc: Completed<T>,
+) -> Result<T, OrchestratorError> {
+    checked(host, git, hiding_logins(host, cwd, argv, git, proc))
 }
 
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,
@@ -2088,7 +2126,7 @@ fn origin_read<H: Host + ?Sized>(
         }
         e => e.into(),
     })?;
-    checked_git(host, cwd, &git, decoded(exec)?)
+    checked_script(host, cwd, &argv, &git, decoded(exec)?)
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.
@@ -2277,12 +2315,15 @@ fn clean_directories<H: Host + ?Sized>(
 
 /// `git diff args` in cwd, its output verbatim as git_verbatim gives it, whatever the user's git config and whatever
 /// directory of the repository cwd is: every path is relative to the repository's top level, a diff covers the whole
-/// repository, and a path that is not ASCII comes as its bytes rather than quoted in octal. Every `git diff` of the
-/// engine's runs through it; args are what follows `diff`. Errors: as git_verbatim's.
+/// repository, a path that is not ASCII comes as its bytes rather than quoted in octal, and a patch gives a submodule's
+/// change as the ids of its two commits. Every `git diff` of the engine's runs through it, but for
+/// staged_conflict_markers' check, which makes no patch; args are what follows `diff`. Errors: as git_verbatim's.
 pub(crate) fn git_diff<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Vec<u8>, OrchestratorError> {
     // --no-relative: under the user's diff.relative, a diff run in a subdirectory lists only that subdirectory's
     // files, named relative to it, so that a top_literal pathspec for a file elsewhere matches nothing.
-    let mut argv = vec!["-c", "core.quotePath=false", "diff", "--no-relative"];
+    // --submodule=short: under the user's diff.submodule, git makes a patch in the submodule's repository; with it, it
+    // opens none for that (origin_urls::Settings::may_go_on_to_submodules).
+    let mut argv = vec!["-c", "core.quotePath=false", "diff", "--no-relative", "--submodule=short"];
     argv.extend(args);
     host.git_verbatim(cwd, &argv)
 }

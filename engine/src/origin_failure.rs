@@ -99,8 +99,7 @@ pub fn origin_unreachable(e: &OrchestratorError) -> bool {
 
 /// The words of said, a failed command's own, that are among this module's lists, joined by `; `; empty when none is.
 /// Nothing else of said is in it, so that no way to write a login gets through. origin_unreachable gives the same for
-/// it as for said. origin_shown: whether none of origin's own URLs may hold a login; else GITHUB_BY_SSH is left out
-/// too.
+/// it as for said. origin_shown is crate::host's `Hidden::origin_shown`; where it is false, GITHUB_BY_SSH is left out too.
 pub fn known_words(said: &str, origin_shown: bool) -> String {
     let by_ssh = if origin_shown { &[GITHUB_BY_SSH][..] } else { &[] };
     let known = [UNREACHABLE, FINAL, TELLING, by_ssh].concat();

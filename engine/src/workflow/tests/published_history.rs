@@ -32,6 +32,8 @@ const URL: &str = "https://github.com/o/r/pull/1";
 struct OnGitHub<'h> {
     host: Unscanned<'h>,
     failing: Cell<Option<String>>,
+    /// Whether a pull request can be opened.
+    opens: bool,
 }
 
 impl Host for OnGitHub<'_> {
@@ -56,6 +58,9 @@ impl Host for OnGitHub<'_> {
         body: &str,
         draft: bool,
     ) -> Result<String, OrchestratorError> {
+        if !self.opens {
+            return Err(OrchestratorError("gh pr create did not answer".into()));
+        }
         self.host.create_pr(cwd, base, head, title, body, draft)
     }
 
@@ -73,20 +78,30 @@ impl Host for OnGitHub<'_> {
 }
 
 /// How a run ended.
-struct Ended {
-    outcome: Result<Option<String>, Stopped>,
-    state: RunState,
+pub(super) struct Ended {
+    pub(super) outcome: Result<Option<String>, Stopped>,
+    pub(super) state: RunState,
     /// What the human was told.
-    told: Vec<String>,
+    pub(super) told: Vec<String>,
 }
 
-/// Run state in repo's checkout to its end, its roles played by script, its pull request's failing head being failing.
-fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -> Ended {
+/// Run state in repo's checkout to its end, its roles played by script, its pull request's failing head being failing;
+/// empty for a pull request that cannot be read.
+pub(super) fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -> Ended {
+    run_where(repo, state, script, failing, true)
+}
+
+/// run, where a pull request can be opened only if opens.
+pub(super) fn run_where(repo: &Repo, state: RunState, script: Script, failing: &str, opens: bool) -> Ended {
     let herdr = FakeHerdr::new(Rc::new(FakeHost::default()), state.clone(), script);
     let told = Told::default();
     let path = format!("{}/state.json", state.dir());
     let with = Collaborators {
-        host: &OnGitHub { host: Unscanned(&repo.host), failing: Cell::new(Some(failing.to_string())) },
+        host: &OnGitHub {
+            host: Unscanned(&repo.host),
+            failing: Cell::new(Some(failing.to_string()).filter(|head| !head.is_empty())),
+            opens,
+        },
         agents: &herdr,
         clocks: &FakeClock::default(),
         human: &told,
@@ -101,7 +116,7 @@ fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -> Ended {
 }
 
 /// A repository with an origin that has its main, whose history holds a key where with_key.
-fn project(with_key: bool) -> Repo {
+pub(super) fn project(with_key: bool) -> Repo {
     let repo = Repo::new(&[("a.txt", "a\n")]);
     if with_key {
         repo.commit(&[("old.py", &format!("key = {PLANTED_KEY}\n"))], "an old key");
@@ -113,7 +128,7 @@ fn project(with_key: bool) -> Repo {
     repo
 }
 
-fn new_run(repo: &Repo, in_worktree: bool) -> RunState {
+pub(super) fn new_run(repo: &Repo, in_worktree: bool) -> RunState {
     let mut state = RunState::new(RUN_ID, TASK, &repo.path);
     if in_worktree {
         state.worktree = Some(state.own_worktree(&repo.path));
@@ -132,7 +147,7 @@ fn watching(repo: &Repo) -> RunState {
 }
 
 /// The turns of a run whose Builder does work in the work dir.
-fn building_by(work: impl Fn(&str) + 'static) -> Script {
+pub(super) fn building_by(work: impl Fn(&str) + 'static) -> Script {
     vec![("spec", vec![speccing(|_| {})]), ("build", vec![building(work)]), ("review", vec![approving()])]
 }
 

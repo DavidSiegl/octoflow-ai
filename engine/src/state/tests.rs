@@ -312,6 +312,18 @@ fn the_merged_base_is_saved_only_when_set_and_a_state_without_it_reads_as_none()
 }
 
 #[test]
+fn the_published_commit_is_saved_only_when_set_and_a_state_without_it_reads_as_none() {
+    let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
+    let text = state.to_text();
+    assert!(!text.contains("published_commit"), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap().published_commit, None);
+    state.published_commit = Some("a".repeat(40));
+    let text = state.to_text();
+    assert!(text.contains(&format!(r#""published_commit":"{}""#, "a".repeat(40))), "{text}");
+    assert_eq!(RunState::from_text(&text).unwrap(), state);
+}
+
+#[test]
 fn a_run_names_its_refs_by_its_key_unless_its_state_says_by_its_id() {
     let mut state = RunState::new("20260929-120000-a1b2c3", "t", "/proj");
     let text = state.to_text();
@@ -623,7 +635,7 @@ fn a_roles_harness_is_its_agents_then_its_next_agents_then_the_default() {
 #[test]
 fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_and_field() {
     let upper = "A".repeat(40);
-    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
+    for field in ["base", "start_commit", "head_before_turns", "merged_base", "published_commit", "setup_owed"] {
         for text in ["--output=/p/written", "abc123", "main", "HEAD", "", upper.as_str()] {
             let saved = saved_object(&[(field, Some(&Value::from(text).to_string()))]);
             let run = read_saved(0, &saved);
@@ -631,9 +643,15 @@ fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_
             assert_eq!(run.problem(), Some(problem.as_str()));
             assert_eq!(run.state().unwrap_err().0, problem);
             let shown = run.shown();
-            let commits =
-                [&shown.base, &shown.start_commit, &shown.head_before_turns, &shown.merged_base, &shown.setup_owed];
-            assert_eq!(commits, [&None; 5], "{field} {text:?}");
+            let commits = [
+                &shown.base,
+                &shown.start_commit,
+                &shown.head_before_turns,
+                &shown.merged_base,
+                &shown.published_commit,
+                &shown.setup_owed,
+            ];
+            assert_eq!(commits, [&None; 6], "{field} {text:?}");
         }
     }
 }
@@ -641,18 +659,24 @@ fn a_saved_commit_that_is_no_full_commit_id_makes_the_run_unreadable_naming_run_
 #[test]
 fn a_saved_commit_that_is_null_missing_or_a_full_commit_id_reads() {
     let (sha1, sha256) = ("a1".repeat(20), "b2".repeat(32));
-    for field in ["base", "start_commit", "head_before_turns", "merged_base", "setup_owed"] {
+    for field in ["base", "start_commit", "head_before_turns", "merged_base", "published_commit", "setup_owed"] {
         for id in [&sha1, &sha256] {
             let state = RunState::from_text(&saved_with(&[(field, Some(&format!("{id:?}")))])).unwrap();
             let read = state.base.or(state.start_commit).or(state.head_before_turns);
-            let read = read.or(state.merged_base).or(state.setup_owed);
+            let read = read.or(state.merged_base).or(state.published_commit).or(state.setup_owed);
             assert_eq!(read.as_ref(), Some(id), "{field}");
         }
         for none in [Some("null"), None] {
             let state = RunState::from_text(&saved_with(&[(field, none)])).unwrap();
-            let commits =
-                [state.base, state.start_commit, state.head_before_turns, state.merged_base, state.setup_owed];
-            assert_eq!(commits, [const { None::<String> }; 5], "{field} {none:?}");
+            let commits = [
+                state.base,
+                state.start_commit,
+                state.head_before_turns,
+                state.merged_base,
+                state.published_commit,
+                state.setup_owed,
+            ];
+            assert_eq!(commits, [const { None::<String> }; 6], "{field} {none:?}");
         }
     }
 }

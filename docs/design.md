@@ -679,11 +679,29 @@ cannot leave the branch diverged from `origin`'s; the log names the commit it wa
 since it may hold a resolution the human was sent to finish, and the branch then stays too, which the log says if it is
 not at that head; a later round resets a clean tree left at another commit to the head it answers, and stops for the
 human at one with changes. Where the pull request's branch was rewritten since, as by an amend or a reset that was
-force-pushed, a commit the run's branch holds may be one that was taken off there. The rounds saved so far tell: a
-commit one of them answered or pushed, which the run's branch has and `origin`'s now lacks. A round that has not begun
-then starts from `origin`'s branch, the run's moved there whoever made it, and the log names the commit it was at, since
-that may hold commits of the human's too. Other commits that `origin` lacks stay on the branch, and the round's push
-takes them along.
+force-pushed, a commit the run's branch holds may be one that was taken off there. The commit the run published
+(`published_commit`) and the rounds saved so far tell: that commit, or one a round answered or pushed, which the run's
+branch has and `origin`'s now lacks. A round that has not begun then starts from `origin`'s branch, the run's moved
+there whoever made it, and the log names the commit it was at, since that may hold commits of the human's too. A run
+published by a release that did not save that commit goes by its rounds alone. Other commits that `origin` lacks stay on
+the branch, and the round's push takes them along. A round's push goes through only while `origin`'s branch is at the
+head the round answers, which git checks as it pushes (`PushTo::over`, a lease), and only as a fast-forward of it, so it
+never rewrites the branch. Where someone pushed to the branch, reset it or deleted it while the round was under way, the
+round is not pushed and the run fails, its error saying where the branch is now, and a resume drops the round as above.
+Before the watch records a new round it asks where `origin`'s branch is, and where that is not at the head the look saw
+it looks again instead; a branch that is gone ends the run with the fetch's error. A round an earlier orchestrator left
+is taken up without that check. A push git failed counts as done where `origin`, asked once where it is fetched from,
+has the commit pushed: with several push URLs git holds each to the commit pushed over, and one that is down or at
+another commit is left as it is, which the log says.
+
+A `publish` resumed before its pull request was open, whose earlier push was saved (`published_commit`), first asks
+where `origin`'s branch is now, and pushes only over that commit. It pushes nothing where the run's branch is not on top
+of it, or still has a commit that was published and is on neither that branch nor the base branch any more, since the
+push would bring that back; where the base branch is gone from `origin`, what it had counts too. The error says where
+the branch is and what the ways on are: a reset to `origin`'s, or closing the run where that is gone, or a forced push
+of the run's, as it was just scanned for secrets. After either command the two branches are at one commit. A branch that
+is gone is made again by the run only if the run's has no such commit. Of a published commit the clone no longer has, it
+cannot tell that.
 
 **Where a run works.** A `--worktree` run's steps, its publishing and every run's fix rounds work only in the
 worktree at the run's own place, `.octoflow-ai/worktrees/<key>`, also where the project, `.octoflow-ai` or
@@ -1084,17 +1102,25 @@ that exists. It also builds, without uploading, every pull request that touches 
 change that breaks the macOS build fails before it is merged too. Both build with `packaging/build-binary.sh`, so
 the binaries cannot be built or smoke-tested differently. The macOS binary is built only for Apple Silicon and is
 unsigned, apart from the ad-hoc signature Apple's linker gives every arm64 binary, and nobody tests it by hand: the
-Action's smoke tests are its check. The same Action publishes the desktop app's update, in a job of its own,
-`updater`: the only one holding the updater's signing key, as secrets of the GitHub environment `release`, which
-deploys only from `main` and `v*` tags. It signs the macOS app's tarball, which the build packed, and the AppImage
-Jenkins released, uploads both with their `.sig` files, and uploads `latest.json` (`ci/updater-manifest.sh`) last; a
-re-run first takes the release's old `latest.json` down, since a rebuilt tarball no longer matches it. So a release
-whose run failed has no `latest.json`, or keeps the one before it while that still names what is there (a re-run that
-failed before the take-down), and no app is offered half of it. A failed run, `updater`'s or an earlier job's, is
-finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which replaces what the failed
-run uploaded. A second Action merges a pull request into `main` once Jenkins passes it, unless a human is to merge it;
-the orchestrator's own pull requests merge the same way, except a draft, which a run opens when it did not succeed or
-conflicts (`.github/workflows/automerge.yml` says which wait).
+Action's smoke tests are its check. The same Action publishes the desktop app's update, in two jobs of its own, the only
+ones holding the updater's signing key, as secrets of the GitHub environment `release`, which deploys only from `main`
+and `v*` tags. `updater-linux` waits for no macOS machine, since GitHub may have none free: it signs the AppImage
+Jenkins released, uploads its `.sig` file, and then a `latest.json` (`ci/updater-manifest.sh`) that names Linux alone,
+or beside it the macOS app an earlier run put there. A macOS app that reads one for Linux alone finds no download for
+its platform, which is a failed check and shows nothing. Once the macOS files are on the release, `updater` signs the
+macOS app's tarball, which the build packed, uploads it with its `.sig` file, and last a `latest.json` that names both;
+it does the Linux part too when `updater-linux` failed. `latest.json` never names a file or a signature that is not
+beside it or was replaced since: a re-run takes the `latest.json` down while it replaces the AppImage's signature, and
+puts one that names macOS back to Linux alone before it replaces the tarball, which a rebuild changes. So a release
+whose macOS part failed still updates the Linux app, and a re-run without a macOS build keeps the macOS app that the
+`latest.json` it finds names. A release has no `latest.json`, and no app is offered it, only when both parts failed, or
+a run stopped between taking the file down and uploading its replacement. That loses the macOS app's entry with the
+file, so a next run without a macOS build publishes Linux alone, even where the release's macOS files are still good. A
+failed run is finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which signs anew
+and replaces what the failed run uploaded; for the macOS app, that takes a run whose macOS build succeeds. A second
+Action merges a pull request into `main` once Jenkins passes it, unless a human is to merge it; the orchestrator's own
+pull requests merge the same way, except a draft, which a run opens when it did not succeed or conflicts
+(`.github/workflows/automerge.yml` says which wait).
 
 ## Design decisions
 
@@ -1118,12 +1144,13 @@ conflicts (`.github/workflows/automerge.yml` says which wait).
   that time, or for a gated `--no-pr` run from `head_before_turns`, the HEAD it was first started at; again when a
   resume turns the quality gate on; and a watch's fix rounds move it to the newest commit of `origin`'s base branch that
   the pull request's branch then holds. Recomputing it from today's HEAD, if you had committed the Builder's work, would
-  show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`, `merged_base` and `setup_owed` must be full
-  commit ids: a `state.json` with other text in one does not read, as the engine gives them to git as revisions, where
-  text such as `--output=<path>` would be an option. The `head` of a fix round, the commit it pushed (`pushed`, `ended`)
-  and the commits off the run's branch it saves (`left_out`, `made_before`, `known_off_branch`, `went_without`) are held
-  to one too, `base_branch` and `branch` to a name git takes for a branch, and `cwd` and `worktree` to an absolute path.
-  The branch names GitHub gives for a conflicting pull request must be such names too, before either is fetched.
+  show the Reviewer an empty diff. It, `start_commit`, `head_before_turns`, `merged_base`, `published_commit` and
+  `setup_owed` must be full commit ids: a `state.json` with other text in one does not read, as the engine gives them to
+  git as revisions, where text such as `--output=<path>` would be an option. The `head` of a fix round, the commit it
+  pushed (`pushed`, `ended`) and the commits off the run's branch it saves (`left_out`, `made_before`,
+  `known_off_branch`, `went_without`) are held to one too, `base_branch` and `branch` to a name git takes for a branch,
+  and `cwd` and `worktree` to an absolute path. The branch names GitHub gives for a conflicting pull request must be
+  such names too, before either is fetched.
 - **A resumed turn gets a fresh timeout.** The downtime is not the role's fault, and a saved deadline would
   often expire at once.
 - **A block is saved before its report is moved, and the move is finished on resume.** Saving after the move,

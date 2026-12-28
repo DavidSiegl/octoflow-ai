@@ -165,6 +165,13 @@ fn push_of(commit: &str, branch: &str) -> Vec<String> {
     strings(&["push", "--quiet", "--no-follow-tags", "origin", &format!("{commit}^{{commit}}:refs/heads/{branch}")])
 }
 
+/// push_of, for a push over the commit over (PushTo::over).
+fn push_over(over: &str, commit: &str, branch: &str) -> Vec<String> {
+    let mut args = push_of(commit, branch);
+    args.insert(3, format!("--force-with-lease=refs/heads/{branch}:{over}"));
+    args
+}
+
 fn text(saved: &Object, key: &str) -> Option<String> {
     saved.get(key).and_then(Value::as_str).map(String::from)
 }

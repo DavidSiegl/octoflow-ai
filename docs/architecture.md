@@ -125,8 +125,8 @@ Then `walk` takes the steps in order, in `work_dir`:
 - `quality`, after each turn of the quality-gated step when the gate is on: `quality` writes `quality-N-Q.md`.
   `judged_snapshot` commits a snapshot of the change, has gitleaks scan what it adds to the base, and has the
   local gate (`local_gate::start`) judge it; a resume judges a new snapshot. The round's quality file is the
-  gate's `quality.md`, or the engine's when the gate could not judge the change or a secret leaked. `await_job` asks
-  the job until `QUALITY_TIMEOUT`, keeping the heartbeat going, and a Ctrl-C or a failure stops the job.
+  gate's `quality.md`, or the engine's when the gate could not judge the change or gitleaks found a secret. `await_job`
+  asks the job until `QUALITY_TIMEOUT`, keeping the heartbeat going, and a Ctrl-C or a failure stops the job.
   A gate that does not pass goes back to the gated step, whose answer is `build-N-qQ.md` in the default.
 - The verdict step, the default's `review`, records `verdict`; `CHANGES_REQUESTED` goes back to its loop target in the
   next round until `max_rounds` (`RunSettings::max_rounds` for a human-paced one), resetting `quality_round`. A workflow
@@ -136,7 +136,8 @@ Then `walk` takes the steps in order, in `work_dir`:
   count.
 - `publish`, only with a pull request: `publish` commits, merges `origin`'s base branch in (recording `conflicts` and
   aborting when it conflicts, else `merged_base`, the commit merged, when it made a merge commit), pushes and records
-  `pr_url`, skipping any step already done. After `resume --no-pr` (`push_only`) it merges nothing and opens nothing: it
+  `published_commit`, the commit pushed, and `pr_url`, skipping any step already done but the push, which a resume
+  repeats until the pull request is open. After `resume --no-pr` (`push_only`) it merges nothing and opens nothing: it
   commits, pushes and records `push_only` as `pushed`. Then `leave_work_dir` checks the base branch out again, or in a
   worktree run removes the worktree if it is the run's own (`run_worktree`), only logging a failure.
 - `done`: `end_done_run` counts tokens and writes the summary and metrics, `owner` is cleared,
@@ -587,10 +588,12 @@ is of its source, and each hidden test rejects its task's starting point and acc
 - `.github/workflows/macos-binary.yml`: Jenkins has no Mac, so it runs `packaging/build-binary.sh` and
   `packaging/build-desktop.sh` on `macos-latest`. When a release is published, or by hand for an existing tag, a
   second job uploads `octoflow-macos-arm64`, `octoflow-desktop-macos-arm64.dmg` and their `.sha256` to that release
-  with `gh release upload --clobber`; with only `contents: write`, it never creates a release or a tag. A third job,
-  `updater`, the only one given the `release` environment and so the updater's signing key, signs the macOS app's
-  tarball and the release's AppImage with `tauri signer sign`, uploads them with their `.sig` files, and uploads
-  `latest.json`, which `ci/updater-manifest.sh` writes, last. For a pull request that touches the packaging, the UI
-  or the engine, it only builds, with `contents: read`, as an advisory check. Everything else stays in Jenkins.
+  with `gh release upload --clobber`; with only `contents: write`, it never creates a release or a tag. Two more jobs,
+  the only ones given the `release` environment and so the updater's signing key, publish the desktop app's update,
+  signing with `tauri signer sign`. `updater-linux`, which waits for no other job, uploads the `.sig` of the release's
+  AppImage and a `latest.json`, which `ci/updater-manifest.sh` writes, for Linux, keeping the macOS app if the
+  `latest.json` it replaces names it. `updater`, after it and the second job, uploads the macOS app's tarball with its
+  `.sig` and, last, the `latest.json` for both. For a pull request that touches the packaging, the UI or the engine, it
+  only builds, with `contents: read`, as an advisory check. Everything else stays in Jenkins.
 
 How to set Jenkins up for it is in [quality-gate.md](quality-gate.md).

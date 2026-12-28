@@ -77,8 +77,8 @@ Jenkins quality gate, which took a Jenkins job's name there, was removed in 0.72
 Each round, the orchestrator:
 
 1. snapshots the working tree ([snapshotting](#snapshotting-the-uncommitted-tree)) and has
-   gitleaks scan the change alone, the snapshot's commits that the base does not have; a snapshot holding a secret
-   is not judged, and the round's file is `GATE: LEAK`;
+   gitleaks scan the change alone, the snapshot's commits that the base does not have; a snapshot in which it
+   finds a secret is not judged, and the round's file is `GATE: LEAK`;
 2. reads `ci/gate.pin`, `gate.toml` and `pyproject.toml` from the run's base commit, not from the working tree, so a
    change cannot loosen how it is itself judged. The base of a run that is to push its branch is the newest commit of
    `origin`'s base branch that the checkout holds. Commits you have not pushed, those made during the interview
@@ -176,14 +176,14 @@ The quality file, quality.md, is what the Builder and the Reviewer read: the orc
 checks' findings (`judge_run`) and writes it into the run, its words unchanged, and rejects a quality.md whose gate
 line is not its quality.json's gate. It reads the parts below from it only where there is no quality.json: a quality
 file a run saved before 0.72.0 from a Jenkins build that archived none, and the files only it writes, for a gate that
-could not judge or a snapshot holding a secret. For those the engine keeps its own copy of the
+could not judge or a snapshot in which gitleaks found a secret. For those the engine keeps its own copy of the
 parts in `engine/src/quality.rs` beside `parse_gate`, and its tests hold them to the release's golden quality files.
 The names in parentheses are its constants and functions for each part, which octoflow-gate gives its own the same.
 
 - **The gate line.** The first non-blank line is `GATE: OK` or `GATE: ERROR` (`QUALITY_OK`, `QUALITY_ERROR`);
   the reader tolerates Markdown emphasis around it. Only the orchestrator writes `GATE: BUILD_FAILED`
   (`QUALITY_BUILD_FAILED`), for a gate that could not judge, and `GATE: LEAK` (`QUALITY_LEAK`), for a snapshot
-  holding a secret.
+  in which gitleaks found a secret.
 - **Sections.** Each starts with a level-2 heading, a line that starts with `##` and a space, and runs to the next.
 - **Failed conditions.** Under `## Failed conditions` (`QUALITY_FAILED_CONDITIONS`), one bullet per condition, as
   the file words it.
@@ -509,8 +509,9 @@ file, stops the loop early as any repeated failure does. A finding that is not a
 it as `file:rule:line` (the fingerprint without its commit, which is the round's snapshot) in `.gitleaksignore` on
 `origin`'s base branch (for a `--no-pr` run, in a commit of the checkout), and only in a run started after that: a run
 keeps the rules of its base. gitleaks scans only what the snapshot adds to the base, one commit on it. Your unpushed
-commits' files are part of that; a secret one of them added and a later one took out again is found at publish, which
-scans every commit of the branch and stops the run until the secret is rewritten out of it.
+commits' files are part of that; a secret one of them added and a later one took out again is not in the snapshot.
+Publish scans every commit of the branch, and where gitleaks finds a secret in one, stops the run until it is
+rewritten out.
 
 ### Run state and resume
 

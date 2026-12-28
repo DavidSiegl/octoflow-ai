@@ -55,6 +55,13 @@ that started its first quality round, so updating octoflow updates the gate for 
   so a secret in it, such as a `.p12` keystore, is pushed unreported. git treats a file as binary when either side has
   a NUL in its first 8000 bytes or is larger than 512 MiB; your git configuration and attribute files do not count,
   nor does the repository's `.gitattributes`. A text file that replaces a binary one is not scanned either.
+
+  The scan guards against a secret committed by mistake. It does not stop an agent, or something an agent runs, that
+  sets out to get a secret past it. Agents work as you: they can write to the clone the push is made from, its hooks and
+  git settings included, and one with an open shell can push by itself. A
+  [permission mode that asks](#unattended-runs) before the agent runs a command makes that less likely, but does not
+  rule it out. Only a machine or login of the agents' own limits what can be sent: keep off it whatever they must not
+  send, and give it credentials for this repository alone.
 - For `--quality-gate local`: a project on a Linux x86_64 machine, with git 2.34+, curl, tar, setsid, ps, sha256sum
   (or shasum), gitleaks, and the test commands and linters the project's `gate.toml` runs, all on `PATH`
   ([the local gate](quality-gate.md#the-local-gate)).
@@ -263,9 +270,9 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    decision from you, it writes `BLOCKED: <question>` instead, and the run notifies you and waits for your answer
    in its pane ([When the orchestrator needs you](design.md#when-the-orchestrator-needs-you)).
 4. **Quality gate**, with `--quality-gate local`. The gate checks a snapshot of the working tree on the project's
-   machine, with nothing pushed; it never checks a snapshot that holds a secret. If the gate fails, the Builder
-   fixes its findings, up to `--max-quality-rounds` times; then the Reviewer gets the change either way and is told
-   whether the gate passed. See [quality gate](quality-gate.md).
+   machine, with nothing pushed; it does not check a snapshot in which gitleaks finds a secret. If the gate fails, the
+   Builder fixes its findings, up to `--max-quality-rounds` times; then the Reviewer gets the change either way and is
+   told whether the gate passed. See [quality gate](quality-gate.md).
 5. **Reviewer.** A fresh session checks the change against the spec and writes `review-N.md`, which starts with
    `VERDICT: APPROVE` or `VERDICT: CHANGES_REQUESTED`; requested changes go back to the Builder.
 6. **Pull request.** The run commits the change as one commit, merges in the base branch if it moved on, and opens
@@ -326,18 +333,25 @@ and names the command to run by hand to see it. So does an error of the lookup o
 
 - where a `url.<base>.insteadOf` or `pushInsteadOf` setting has a login, whichever URL it is for, or, in a partial
   clone, the URL of another remote it fetches from;
-- for a fetch in a project that has a submodule, whose own URLs the run does not look at, or has had one in any commit of
-  the clone, and for a push there when `push.recurseSubmodules` or `submodule.recurse` is set. The same
-  holds in a project that never had one where the run cannot tell: in a clone that lacks trees, as one made with
-  `--filter=tree:0` does, or whose history is too long to search in a minute;
-- for any git command but a fetch, an `ls-remote` or a push, as git may run a `git status` in each submodule that is
-  checked out: where a submodule that is a partial clone has a login in one of its own URLs or settings, or where the
-  run cannot look at a submodule;
+- in a project that has a submodule, whose own URLs the run does not look at then, or has had one in any commit that a
+  ref of the clone, or what the command names, reaches: for a fetch, for whatever merges (`git merge`, `git merge-tree`,
+  and the `git log --diff-merges=remerge` before a scan for secrets), for a push when `push.recurseSubmodules` or
+  `submodule.recurse` is set, to `false` too, and for every other git command but an `ls-remote` when
+  `submodule.recurse` is. A merge that ends in conflicts is no error here: the run names the files. The same holds in a
+  project that never had one where the run cannot tell: in a clone that lacks trees, as one made with `--filter=tree:0`
+  does, or whose history is too long to search in a minute. For a fetch, and with `submodule.recurse` set for some of
+  the run's other git commands, commits that `.git/info/grafts` cuts off do not count, and those it joins on do;
+- when `submodule.recurse` is not set, for any git command but a fetch, an `ls-remote`, a push or one that merges, as
+  git may run a `git status` in each submodule that is checked out: where a submodule that is a partial clone has a
+  login in one of its own URLs or settings, or where the run cannot look at a submodule;
 - for any git command where git's settings cannot be read, as when the machine a run works on cannot be reached.
 
-An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where git's settings can be read,
-neither does a command other than a fetch, an `ls-remote` or a push, unless the clone or a submodule of it is a partial
-one, `transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting has no value.
+An ssh user name without a password, as in `git@github.com`, leaves nothing out. Where the rest is left out,
+`git@github.com` itself is shown only where `origin`'s own URLs have no login and the error can be of no submodule's URL,
+but for a submodule the run looked at and found no reason in. Where git's settings can be read, a command that may at
+most run a `git status` in the submodules leaves nothing out either, unless the clone or a submodule of it is a partial
+one, the run cannot look at a submodule, `transfer.credentialsInUrl` is set, or an `insteadOf` or `pushInsteadOf` setting
+has no value.
 
 ### Worktree runs
 
