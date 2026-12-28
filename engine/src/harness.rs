@@ -706,7 +706,8 @@ fn log_millisecond(since: f64) -> i64 {
     (since * 1000.0).floor() as i64
 }
 
-/// An event of a Codex session log that tells of a usage limit, as codex-cli 0.179.0 writes it.
+/// An event of a Codex session log that tells of a usage limit, as codex-cli 0.165.0, which the pinned codex-acp runs,
+/// and 0.179.0 write it.
 enum CodexEvent {
     /// `token_count`: how much of the subscription's limits is used, written after an answer, and after a refusal that
     /// said so. The windows are those of one limit, which after an answer need not be the one its model is under.

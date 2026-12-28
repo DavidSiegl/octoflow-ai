@@ -467,8 +467,8 @@ fn codex_line(at: &str, payload: Value) -> String {
     serde_json::json!({"timestamp": at, "ordinal": 9, "type": "event_msg", "payload": payload}).to_string()
 }
 
-/// The `token_count` codex-cli 0.179.0 logs after a refusal, but for the fields of its `rate_limits` given, which take
-/// the place of its own.
+/// The `token_count` codex-cli 0.165.0 and 0.179.0 log after a refusal, but for the fields of its `rate_limits` given,
+/// which take the place of its own.
 fn windows(at: &str, fields: Value) -> String {
     windows_after(at, Value::Null, fields)
 }
@@ -485,7 +485,7 @@ fn windows_after(at: &str, info: Value, fields: Value) -> String {
     codex_line(at, serde_json::json!({"type": "token_count", "info": info, "rate_limits": limits}))
 }
 
-/// The `task_complete` codex-cli 0.179.0 logs for a prompt that ended in the error named.
+/// The `task_complete` codex-cli 0.165.0 and 0.179.0 log for a prompt that ended in the error named.
 fn ended_in(at: &str, error: &str) -> String {
     let error = serde_json::json!({"message": "You’ve hit your usage limit.", "codex_error_info": error});
     codex_line(at, serde_json::json!({"type": "task_complete", "last_agent_message": null, "error": error}))

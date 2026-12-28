@@ -1016,8 +1016,9 @@ there, a limit ends or stalls the turn as any other stop does.
   of the window used up, or the later one's of two. None is known when the refusal logged no such count, or when the
   limit is a workspace's credits or cap (a `rate_limit_reached_type` of `workspace_...`), which a window's reset does
   not end. An answer logs a count too, which may be of another limit than the one refused for; that one is told by its
-  `info`, the tokens used, which an answer changes and a refusal repeats from the count before. This was read in
-  codex-cli 0.179.0's source and seen with it against a stand-in for OpenAI's server, not at a real limit.
+  `info`, the tokens used, which an answer changes and a refusal repeats from the count before. This was seen with
+  codex-cli 0.165.0, which the pinned adapter runs, and 0.179.0 against a stand-in for OpenAI's server, not at a real
+  limit.
 - **The cap** is 6 hours a wait. A limit that resets later fails the run at once, and one still standing after 6 hours
   of tries fails it then. The error names the harness and the reset, if known. A resume continues the run in the same
   session, and one with `--role-agent ROLE=HARNESS` in another agent. In herdr the limited agent still runs in its pane
