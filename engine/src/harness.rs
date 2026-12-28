@@ -44,8 +44,8 @@ pub struct Harness {
     /// How it takes the model its agent starts on and a directory it is granted outside its working directory. A
     /// worktree run's handoff files are in the project's run directory, not the worktree.
     config: Config,
-    /// Where and how it records the tokens of a session; None when it records none the engine reads, so that its
-    /// turns' tokens are "unknown" (docs/design.md, Token usage).
+    /// Where and how it logs a session; None when it keeps no log the engine reads. Which of the session's tokens and
+    /// limits the engine reads there: logs_usage, logs_limits, logs_standing_limits.
     pub session_log: Option<SessionLog>,
     /// How its agent starts speaking the Agent Client Protocol; None when the engine starts none of it that way.
     acp: Option<Acp>,
@@ -213,21 +213,21 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
-/// Where a harness keeps the record of a session's tokens, and how it writes it.
+/// Where a harness keeps the log of a session, and how it writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionLog {
     /// A glob relative to the home directory of the machine the agents run on, `{session}` standing for the session
-    /// id herdr reports (crate::host::Host::session_log finds it).
+    /// id the agents' backend knows (crate::host::Host::session_log finds it).
     pub glob: &'static str,
     /// Where the log is instead for an agent that has the harness's own directory moved: the environment variable that
     /// names that directory, and the glob relative to it, as glob; None for a harness the engine knows no such
     /// variable of.
     pub moved: Option<(&'static str, &'static str)>,
-    /// How it records the tokens of each answer of the model.
+    /// How it is written.
     pub format: LogFormat,
 }
 
-/// How a session log records the tokens of an answer of the model, one JSON object a line.
+/// How a session log is written, one JSON object a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogFormat {
     /// Claude Code's: `{"type": "assistant", "timestamp", "message": {"id", "usage": {"input_tokens",
@@ -237,6 +237,9 @@ pub enum LogFormat {
     /// pi's: `{"timestamp", "message": {"role": "assistant", "usage": {"input", "output", "cacheRead",
     /// "cacheWrite"}}}`, one line per answer.
     Pi,
+    /// Codex's: `{"timestamp", "type": "event_msg", "payload": {"type", ...}}` for each event of a turn, beside lines
+    /// of other types. CodexEvent has the events the engine reads, which are a limit's alone.
+    Codex,
 }
 
 /// The permission modes, by Claude Code's names as `run --permission-mode` takes them, that each harness's row maps to
@@ -314,7 +317,11 @@ pub const HARNESSES: [Harness; 5] = [
         ]),
         resume: Resume::Subcommand("resume"),
         config: Config::CodexOverride,
-        session_log: None,
+        session_log: Some(SessionLog {
+            glob: ".codex/sessions/*/*/*/rollout-*-{session}.jsonl",
+            moved: Some(("CODEX_HOME", "sessions/*/*/*/rollout-*-{session}.jsonl")),
+            format: LogFormat::Codex,
+        }),
         // Through its adapter, 2.5.0 (crate::acp_adapter), whose session modes herdr-gui-decoupling ticket 08 found:
         // read-only (asks before an edit or the network), workspace-write (edits the workspace, asks outside it),
         // agent (asks only for what it judges unsafe, its own default, which no permission mode maps to), and
@@ -516,12 +523,12 @@ impl Harness {
     }
 
     /// The token usage this harness's session log, as its SessionLog finds it, records for each answer of the model,
-    /// oldest first; none for a harness without a session log. log is the file as it is on disk, each line read
-    /// as JSON with each lone surrogate as U+FFFD (without_lone_surrogates), as each byte that is not UTF-8
-    /// is too. A line that is not a record of an answer, or whose counts are not all integers, is skipped; so is a rate
-    /// limit's, which Claude Code writes as an answer that used no tokens. Claude Code writes one line per content block
-    /// of an answer, each with the answer's usage, so each answer counts once, at its first line that names its usage
-    /// and time.
+    /// oldest first; none for a harness whose log the engine reads no usage from (logs_usage). log is the file as it is
+    /// on disk, each line read as JSON with each lone surrogate as U+FFFD (without_lone_surrogates), as each byte that
+    /// is not UTF-8 is too. A line that is not a record of an answer, or whose counts are not all integers, is skipped;
+    /// so is a rate limit's, which Claude Code writes as an answer that used no tokens. Claude Code writes one line per
+    /// content block of an answer, each with the answer's usage, so each answer counts once, at its first line that
+    /// names its usage and time.
     pub fn session_usage(&self, log: &[u8]) -> Vec<Usage> {
         let Some(SessionLog { format, .. }) = self.session_log else { return vec![] };
         // The ids of the Claude Code answers counted so far.
@@ -534,9 +541,21 @@ impl Harness {
         out
     }
 
-    /// Whether the engine reads limits from this harness's session log; rate_limit and standing_limit find none in
-    /// another's.
+    /// Whether the engine reads token usage from this harness's session log; without, the tokens of its turns in herdr
+    /// are "unknown" (docs/design.md, Token usage).
+    pub fn logs_usage(&self) -> bool {
+        matches!(self.session_log, Some(SessionLog { format: LogFormat::ClaudeCode | LogFormat::Pi, .. }))
+    }
+
+    /// Whether the engine reads the limit a prompt was refused for from this harness's session log; rate_limit finds
+    /// none in another's.
     pub fn logs_limits(&self) -> bool {
+        matches!(self.session_log, Some(SessionLog { format: LogFormat::ClaudeCode | LogFormat::Codex, .. }))
+    }
+
+    /// Whether the engine tells from this harness's session log alone, with no refusal to go by, that a limit holds
+    /// its agent; standing_limit finds none in another's.
+    pub fn logs_standing_limits(&self) -> bool {
         matches!(self.session_log, Some(SessionLog { format: LogFormat::ClaudeCode, .. }))
     }
 
@@ -545,7 +564,7 @@ impl Harness {
     /// after it, a subagent's lines not counting. By the order of the log's lines, not their times. None for a log that
     /// ends otherwise, in another refusal for too many requests among them.
     pub fn standing_limit(&self, log: &[u8]) -> Option<UsageLimit> {
-        if !self.logs_limits() {
+        if !self.logs_standing_limits() {
             return None;
         }
         let mut backwards =
@@ -566,12 +585,13 @@ impl Harness {
     /// The last rate limit that this harness's session log, log as session_usage takes it, records as ending an answer
     /// to the session's own agent at since (seconds since the epoch), to the millisecond, or later; None where it
     /// records none, a harness whose log the engine reads no limits from (logs_limits) among them. A subagent's limit
-    /// is passed over: its agent goes on.
+    /// is passed over: its agent goes on. Codex logs no limit but the subscription's.
     pub fn rate_limit(&self, log: &[u8], since: f64) -> Option<RateLimit> {
         match self.session_log?.format {
             LogFormat::ClaudeCode => {
                 log.rsplit(|b| *b == b'\n').find_map(|line| claude_rate_limit(&String::from_utf8_lossy(line), since))
             }
+            LogFormat::Codex => codex_rate_limit(log, since),
             LogFormat::Pi => None,
         }
     }
@@ -656,12 +676,17 @@ fn claude_refusal(entry: &Value) -> Option<RateLimit> {
     if !is("type", "assistant") || !is("error", "rate_limit") {
         return None;
     }
-    let when = crate::timestamp::epoch_time(entry.get("timestamp")?.as_str()?).ok()?;
     Some(RateLimit {
         of_subscription: is("apiError", "usage_limit_reached"),
         resets_at: entry.pointer("/quotaLimits/resetsAt").and_then(Value::as_i64),
-        logged_at: (when * 1000.0).round() as i64,
+        logged_at: log_time(entry)?,
     })
+}
+
+/// The `timestamp` of entry, a line of a session log, in milliseconds since the epoch; None for a line without one.
+fn log_time(entry: &Value) -> Option<i64> {
+    let when = crate::timestamp::epoch_time(entry.get("timestamp")?.as_str()?).ok()?;
+    Some((when * 1000.0).round() as i64)
 }
 
 /// The rate limit that line of a Claude Code session log records at since or later, as Harness::rate_limit gives it;
@@ -672,9 +697,78 @@ fn claude_rate_limit(line: &str, since: f64) -> Option<RateLimit> {
         return None;
     }
     let entry: Value = serde_json::from_str(&without_lone_surrogates(line)).ok()?;
-    // The log's times are cut to the millisecond, so a refusal in the one its prompt was sent in reads as before it.
-    let millisecond = (since * 1000.0).floor() as i64;
-    claude_refusal(&entry).filter(|limit| !of_subagent(&entry) && limit.logged_at >= millisecond)
+    claude_refusal(&entry).filter(|limit| !of_subagent(&entry) && limit.logged_at >= log_millisecond(since))
+}
+
+/// The time since, in seconds since the epoch, as a session log would give it, in milliseconds: the log's times are cut
+/// to the millisecond, so a refusal in the one its prompt was sent in would read as before the prompt.
+fn log_millisecond(since: f64) -> i64 {
+    (since * 1000.0).floor() as i64
+}
+
+/// An event of a Codex session log that tells of a usage limit, as codex-cli 0.179.0 writes it.
+enum CodexEvent {
+    /// `token_count`: how much of the subscription's limits is used, written after an answer, and after a refusal that
+    /// said so. The reset is that of the window used up, in seconds since the epoch, the later one's of two; None when
+    /// none is, or when it has none, or when the limit reached is not one that a window's reset ends.
+    Windows { reset: Option<i64> },
+    /// `task_complete` of a prompt that was refused for the subscription's usage limit.
+    Refused,
+}
+
+impl CodexEvent {
+    /// line as such, with when it was logged, in milliseconds since the epoch; None for any other line.
+    fn read(line: &str) -> Option<(i64, CodexEvent)> {
+        // Most lines are neither, and a long session has many.
+        if !line.contains("token_count") && !line.contains("usage_limit_exceeded") {
+            return None;
+        }
+        let entry: Value = serde_json::from_str(&without_lone_surrogates(line)).ok()?;
+        if entry.get("type")?.as_str()? != "event_msg" {
+            return None;
+        }
+        let payload = entry.get("payload")?;
+        let event = match payload.get("type")?.as_str()? {
+            "token_count" => CodexEvent::Windows { reset: payload.get("rate_limits").and_then(codex_reset) },
+            "task_complete" if payload.pointer("/error/codex_error_info")? == "usage_limit_exceeded" => {
+                CodexEvent::Refused
+            }
+            _ => return None,
+        };
+        Some((log_time(&entry)?, event))
+    }
+}
+
+/// The reset CodexEvent::Windows names, from the `rate_limits` of its line.
+fn codex_reset(limits: &Value) -> Option<i64> {
+    // A workspace's credits or cap (`workspace_owner_credits_depleted` and the like) come back when someone buys or
+    // raises them.
+    let reached = limits.get("rate_limit_reached_type").and_then(Value::as_str);
+    if reached.is_some_and(|kind| kind.starts_with("workspace_")) {
+        return None;
+    }
+    ["primary", "secondary"]
+        .iter()
+        .filter_map(|window| limits.get(window))
+        .filter(|window| window.get("used_percent").and_then(Value::as_f64).is_some_and(|used| used >= 100.0))
+        .filter_map(|window| window.get("resets_at")?.as_i64())
+        .max()
+}
+
+/// The last limit that log, a Codex session log, records at since or later, as Harness::rate_limit gives it.
+fn codex_rate_limit(log: &[u8], since: f64) -> Option<RateLimit> {
+    // A refusal need not say how much is used, and the count before it is then an earlier prompt's, which since cuts
+    // off: what it says may no longer hold.
+    let mut backwards = log
+        .rsplit(|b| *b == b'\n')
+        .filter_map(|line| CodexEvent::read(&String::from_utf8_lossy(line)))
+        .take_while(|(logged_at, _)| *logged_at >= log_millisecond(since));
+    let logged_at = backwards.find_map(|(at, event)| matches!(event, CodexEvent::Refused).then_some(at))?;
+    let resets_at = match backwards.next() {
+        Some((_, CodexEvent::Windows { reset })) => reset,
+        Some((_, CodexEvent::Refused)) | None => None,
+    };
+    Some(RateLimit { of_subscription: true, resets_at, logged_at })
 }
 
 /// The variable opencode reads a JSON config from, over its config files.
@@ -797,6 +891,7 @@ fn answer_usage(format: LogFormat, line: &str, seen: &mut HashSet<MessageId>) ->
             }
             ["input", "output", "cacheRead", "cacheWrite"]
         }
+        LogFormat::Codex => return None,
     };
     // The input and output counts must be there, and the cache counts are 0 when they are not; each is an int, not a
     // bool or a float.

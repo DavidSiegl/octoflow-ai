@@ -55,7 +55,8 @@ fn every_harness_s_tables_are_harness_json_s() {
         if let Config::Flags { add_dir: Some(flag) } = h.config {
             add_dir.insert(h.kind.into(), Value::from(flag));
         }
-        if let Some(log) = h.session_log {
+        // Codex's log is read for its limits since, and was for nothing when the table was recorded.
+        if let Some(log) = h.session_log.filter(|_| h.kind != "codex") {
             logs.insert(h.kind.into(), Value::from(log.glob));
         }
     }
@@ -430,7 +431,7 @@ fn a_claude_session_stands_at_a_usage_limit_only_while_its_log_ends_with_one() {
     assert_eq!(standing(&[]), None);
 
     for other in ["codex", "pi", "agy", "opencode"] {
-        assert!(!harness(other).unwrap().logs_limits(), "{other}");
+        assert!(!harness(other).unwrap().logs_standing_limits(), "{other}");
         assert_eq!(harness(other).unwrap().standing_limit(limit(none()).as_bytes()), None, "{other}");
     }
 }
@@ -448,14 +449,119 @@ fn a_limit_s_line_is_no_answer_of_the_model() {
 }
 
 #[test]
-fn a_harness_without_a_session_log_reads_none() {
+fn a_harness_whose_log_is_read_for_no_usage_gives_none() {
     let log = concat!(
         r#"{"type": "assistant", "timestamp": "2026-10-28T12:00:00Z", "#,
         r#""message": {"id": "a", "usage": {"input_tokens": 1, "output_tokens": 1}}}"#
     )
     .as_bytes();
-    assert!(harness("codex").unwrap().session_usage(log).is_empty());
+    for other in ["codex", "agy"] {
+        assert!(!harness(other).unwrap().logs_usage(), "{other}");
+        assert!(harness(other).unwrap().session_usage(log).is_empty(), "{other}");
+    }
     assert_eq!(harness("claude").unwrap().session_usage(log).len(), 1);
+}
+
+/// A line of a Codex session log for the event payload at `at`.
+fn codex_line(at: &str, payload: Value) -> String {
+    serde_json::json!({"timestamp": at, "ordinal": 9, "type": "event_msg", "payload": payload}).to_string()
+}
+
+/// The `token_count` codex-cli 0.179.0 logs after a refusal, but for the fields of its `rate_limits` given, which take
+/// the place of its own.
+fn windows(at: &str, fields: Value) -> String {
+    let mut limits = serde_json::json!({
+        "limit_id": "codex", "limit_name": null,
+        "primary": {"used_percent": 100.0, "window_minutes": 300, "resets_at": 1_791_003_600},
+        "secondary": {"used_percent": 41.0, "window_minutes": 10080, "resets_at": 1_791_400_000},
+        "credits": null, "plan_type": null, "rate_limit_reached_type": "rate_limit_reached",
+    });
+    limits.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+    codex_line(at, serde_json::json!({"type": "token_count", "info": null, "rate_limits": limits}))
+}
+
+/// The `task_complete` codex-cli 0.179.0 logs for a prompt that ended in the error named.
+fn ended_in(at: &str, error: &str) -> String {
+    let error = serde_json::json!({"message": "You’ve hit your usage limit.", "codex_error_info": error});
+    codex_line(at, serde_json::json!({"type": "task_complete", "last_agent_message": null, "error": error}))
+}
+
+/// What codex's rate_limit reads in a log of lines for a prompt sent at 2026-10-03T04:00:00Z, 1_791_000_000.
+fn codex_limit(lines: &[String]) -> Option<RateLimit> {
+    harness("codex").unwrap().rate_limit((lines.join("\n") + "\n").as_bytes(), 1_791_000_000.0)
+}
+
+/// The refusal of the prompt codex_limit reads for, as codex logs it at 04:00:01.508.
+fn refused() -> String {
+    ended_in("2026-10-03T04:00:01.508Z", "usage_limit_exceeded")
+}
+
+/// The limit of refused, with its reset.
+fn codex_refusal(resets_at: Option<i64>) -> Option<RateLimit> {
+    Some(RateLimit { of_subscription: true, resets_at, logged_at: 1_791_000_001_508 })
+}
+
+#[test]
+fn a_codex_limit_resets_when_its_used_up_window_does_the_later_one_of_two() {
+    let read = |fields: Value| codex_limit(&[windows("2026-10-03T04:00:01.500Z", fields), refused()]);
+
+    assert_eq!(read(serde_json::json!({})), codex_refusal(Some(1_791_003_600)));
+    assert_eq!(read(serde_json::json!({"rate_limit_reached_type": null})), codex_refusal(Some(1_791_003_600)));
+    let weekly = serde_json::json!({"used_percent": 104.5, "resets_at": 1_791_400_000});
+    assert_eq!(read(serde_json::json!({"secondary": weekly})), codex_refusal(Some(1_791_400_000)));
+    assert_eq!(read(serde_json::json!({"primary": null, "secondary": weekly})), codex_refusal(Some(1_791_400_000)));
+    let first = serde_json::json!({"used_percent": 99.9, "resets_at": 1_791_003_600});
+    assert_eq!(read(serde_json::json!({"primary": first, "secondary": weekly})), codex_refusal(Some(1_791_400_000)));
+}
+
+#[test]
+fn a_codex_limit_whose_log_names_no_window_that_ends_it_has_no_reset() {
+    let read = |fields: Value| codex_limit(&[windows("2026-10-03T04:00:01.500Z", fields), refused()]);
+
+    assert_eq!(read(serde_json::json!({"primary": {"used_percent": 99.0, "resets_at": 1}})), codex_refusal(None));
+    assert_eq!(read(serde_json::json!({"primary": {"used_percent": 100.0}})), codex_refusal(None));
+    assert_eq!(read(serde_json::json!({"primary": null, "secondary": null})), codex_refusal(None));
+    for kind in ["owner_credits_depleted", "member_usage_limit_reached"] {
+        let reached = serde_json::json!({"rate_limit_reached_type": format!("workspace_{kind}")});
+        assert_eq!(read(reached), codex_refusal(None), "{kind}");
+    }
+    assert_eq!(codex_limit(&[refused()]), codex_refusal(None));
+    let no_limits = codex_line("2026-10-03T04:00:01.500Z", serde_json::json!({"type": "token_count"}));
+    assert_eq!(codex_limit(&[no_limits, refused()]), codex_refusal(None));
+}
+
+#[test]
+fn a_codex_limit_is_read_from_the_lines_of_its_own_prompt() {
+    let used_up = |at: &str| windows(at, serde_json::json!({}));
+    let earlier = "2026-10-03T03:59:59.900Z";
+
+    // The last count before the refusal is the refusal's, and one after it is not.
+    let before = windows("2026-10-03T04:00:01.000Z", serde_json::json!({"primary": {"used_percent": 98.0}}));
+    let after = windows("2026-10-03T04:00:02.000Z", serde_json::json!({"primary": null}));
+    let log = [before.clone(), used_up("2026-10-03T04:00:01.500Z"), refused(), after, "{\"cut".to_string()];
+    assert_eq!(codex_limit(&log), codex_refusal(Some(1_791_003_600)));
+    assert_eq!(codex_limit(&[used_up("2026-10-03T04:00:00.500Z"), before, refused()]), codex_refusal(None));
+
+    assert_eq!(codex_limit(&[used_up(earlier), ended_in(earlier, "usage_limit_exceeded")]), None);
+    assert_eq!(codex_limit(&[used_up(earlier), refused()]), codex_refusal(None), "an earlier prompt's count");
+    // In the millisecond the prompt was sent in, which the log cuts its times to.
+    let log = [ended_in("2026-10-03T04:00:01.834Z", "usage_limit_exceeded")].join("");
+    assert!(harness("codex").unwrap().rate_limit(log.as_bytes(), 1_791_000_001.834_9).is_some());
+}
+
+#[test]
+fn a_codex_prompt_that_was_not_refused_for_the_usage_limit_has_none() {
+    let count = windows("2026-10-03T04:00:01.500Z", serde_json::json!({}));
+    let done = codex_line("2026-10-03T04:00:01.508Z", serde_json::json!({"type": "task_complete", "error": null}));
+    // Text that quotes the refusal is not one.
+    let quoted = serde_json::json!({"timestamp": "2026-10-03T04:00:01.600Z", "type": "response_item",
+        "payload": {"type": "task_complete", "error": {"codex_error_info": "usage_limit_exceeded"}}});
+
+    assert_eq!(codex_limit(std::slice::from_ref(&count)), None);
+    assert_eq!(codex_limit(&[count.clone(), done]), None);
+    assert_eq!(codex_limit(&[count.clone(), ended_in("2026-10-03T04:00:01.508Z", "server_overloaded")]), None);
+    assert_eq!(codex_limit(&[count, quoted.to_string()]), None);
+    assert_eq!(codex_limit(&[]), None);
 }
 
 #[test]
