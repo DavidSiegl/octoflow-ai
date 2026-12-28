@@ -590,9 +590,9 @@ is of its source, and each hidden test rejects its task's starting point and acc
   with `gh release upload --clobber`; with only `contents: write`, it never creates a release or a tag. Two more jobs,
   the only ones given the `release` environment and so the updater's signing key, publish the desktop app's update,
   signing with `tauri signer sign`. `updater-linux`, which waits for no other job, uploads the `.sig` of the release's
-  AppImage and a `latest.json`, which `ci/updater-manifest.sh` writes, for Linux alone. `updater`, after it and the
-  second job, uploads the macOS app's tarball with its `.sig` and, last, the `latest.json` for both. For a pull request
-  that touches the packaging, the UI or the engine, it only builds, with `contents: read`, as an advisory check.
-  Everything else stays in Jenkins.
+  AppImage and a `latest.json`, which `ci/updater-manifest.sh` writes, for Linux, keeping the macOS app an earlier
+  `latest.json` named. `updater`, after it and the second job, uploads the macOS app's tarball with its `.sig` and,
+  last, the `latest.json` for both. For a pull request that touches the packaging, the UI or the engine, it only builds,
+  with `contents: read`, as an advisory check. Everything else stays in Jenkins.
 
 How to set Jenkins up for it is in [quality-gate.md](quality-gate.md).

@@ -1087,18 +1087,20 @@ unsigned, apart from the ad-hoc signature Apple's linker gives every arm64 binar
 Action's smoke tests are its check. The same Action publishes the desktop app's update, in two jobs of its own, the only
 ones holding the updater's signing key, as secrets of the GitHub environment `release`, which deploys only from `main`
 and `v*` tags. `updater-linux` waits for no macOS machine, since GitHub may have none free: it signs the AppImage
-Jenkins released, uploads its `.sig` file, and then a `latest.json` (`ci/updater-manifest.sh`) that names Linux alone. A
-macOS app that reads that one finds no download for its platform, which is a failed check and shows nothing. Once the
-macOS files are on the release, `updater` signs the macOS app's tarball, which the build packed, uploads it with its
-`.sig` file, and last a `latest.json` that names both; it does the Linux part too when `updater-linux` failed.
-`latest.json` never names a file or a signature that is not beside it or was replaced since: a re-run leaves the
-AppImage's signature as it is, and puts a `latest.json` that names macOS back to Linux alone before it replaces the
-tarball, which a rebuild changes. So a release whose macOS part failed still updates the Linux app. It has no
-`latest.json`, and no app is offered it, only when both parts failed or the upload of `latest.json` itself did. A failed
-run is finished by running the workflow by hand (`workflow_dispatch`) with the release's tag, which replaces the macOS
-files the failed run uploaded. A second Action merges a pull request into `main` once Jenkins passes it, unless a human
-is to merge it; the orchestrator's own pull requests merge the same way, except a draft, which a run opens when it did
-not succeed or conflicts (`.github/workflows/automerge.yml` says which wait).
+Jenkins released, uploads its `.sig` file, and then a `latest.json` (`ci/updater-manifest.sh`) that names Linux alone,
+or beside it the macOS app an earlier run put there. A macOS app that reads one for Linux alone finds no download for
+its platform, which is a failed check and shows nothing. Once the macOS files are on the release, `updater` signs the
+macOS app's tarball, which the build packed, uploads it with its `.sig` file, and last a `latest.json` that names both;
+it does the Linux part too when `updater-linux` failed. `latest.json` never names a file or a signature that is not
+beside it or was replaced since: a re-run takes the `latest.json` down while it replaces the AppImage's signature, and
+puts one that names macOS back to Linux alone before it replaces the tarball, which a rebuild changes. So a release
+whose macOS part failed still updates the Linux app, and a re-run without a macOS build keeps the macOS app that is
+there. A release has no `latest.json`, and no app is offered it, only when both parts failed, or a run stopped between
+taking the file down and uploading its replacement. A failed run is finished by running the workflow by hand
+(`workflow_dispatch`) with the release's tag, which signs anew and replaces what the failed run uploaded. A second
+Action merges a pull request into `main` once Jenkins passes it, unless a human is to merge it; the orchestrator's own
+pull requests merge the same way, except a draft, which a run opens when it did not succeed or conflicts
+(`.github/workflows/automerge.yml` says which wait).
 
 ## Design decisions
 
