@@ -346,7 +346,8 @@ pub fn set_up(host: &dyn Host, cwd: &str, pin: Option<&str>) -> Result<SetUpRepo
     let mut looked = host.run(&argv, None, DEFAULT_TIMEOUT)?;
     if looked.status == NO_TOP_STATUS {
         let dir = looked.stdout.trim_end_matches('\n').to_string();
-        looked = hiding_logins(host, &dir, &["git", "-C", &dir, "rev-parse", "--show-toplevel"], looked);
+        let git = ["git", "-C", &dir, "rev-parse", "--show-toplevel"];
+        looked = hiding_logins(host, &dir, &argv, &git, looked);
     }
     let looked = printed_by_step(looked, &format!("looking at {cwd}"))?;
     let unread = || OrchestratorError(format!("looking at {cwd}: the look printed {looked:?}"));

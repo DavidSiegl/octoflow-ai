@@ -1516,7 +1516,7 @@ fn a_merge_of_three_parents_is_refused_whatever_git_variables_the_engine_was_sta
 
 /// Has the commit-graph at argv[1] say that the commit argv[2] has no parents, its checksum left wrong, which git does
 /// not check as it reads.
-const NO_PARENTS: &str = r#"
+pub(in crate::host) const NO_PARENTS: &str = r#"
 import os, sys
 path, commit = sys.argv[1:]
 os.chmod(path, 0o644)

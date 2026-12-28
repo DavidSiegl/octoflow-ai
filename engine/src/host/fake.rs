@@ -705,7 +705,8 @@ impl FakeState {
             ["merge", ..] => return self.git_merge(cwd, args),
             // They word the message by their input, which is not modelled.
             ["fmt-merge-msg"] | ["stripspace", "--strip-comments"] => return ok("Merge of origin's branch\n"),
-            ["-c", "core.quotePath=false", "diff", "--no-relative", "--name-only", "-z", "--diff-filter=U"] => {
+            ["-c", "core.quotePath=false", "diff", "--no-relative", "--submodule=short", "--name-only", "-z", "--diff-filter=U"] =>
+            {
                 if !self.merge_head {
                     return ok("");
                 }
@@ -1024,7 +1025,7 @@ impl Host for FakeHost {
         // that read their standard input or tell what may be shown of a failure (origin_urls::hiding_logins).
         // No checkout has a submodule.
         let submodules = match argv {
-            ["sh", "-c", ANY_SUBMODULE, ..] => Some("none\n"),
+            ["sh", "-c", script, ..] if script.ends_with(ANY_SUBMODULE) => Some("none\n"),
             ["sh", "-c", SUBMODULES_CHECKED_OUT, ..] => Some(""),
             _ => None,
         };

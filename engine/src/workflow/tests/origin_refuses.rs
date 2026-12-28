@@ -3,10 +3,13 @@
 //!
 //! Not here: each way a URL holds a login, and each call that reaches origin (crate::host::origin_urls' tests).
 
+use super::pull_request::BRANCH;
+use super::run_end_worktree::Project;
 use super::unpushed_commits::*;
+use super::watch::round;
 use super::*;
 use crate::host::fake::FakeClock;
-use crate::host::tests::{host_refused_by_ssh, put, refusing_server};
+use crate::host::tests::{commit_partial_submodule, host_refused_by_ssh, put, refusing_server};
 use crate::interrupt::Interrupt;
 use crate::local_gate::tests::Bench;
 use crate::origin_failure::known_words;
@@ -94,6 +97,28 @@ fn a_run_whose_push_is_refused_shows_and_saves_no_token() {
         assert_eq!(state.phase, "publish");
         assert_told_without_the_token(&message, said, &state);
     }
+}
+
+/// The project's own origin has no login; the submodule's, which git asks for what the reset is to check out, does.
+#[test]
+fn a_fix_round_whose_reset_goes_into_a_submodule_that_is_refused_shows_and_saves_no_token() {
+    let mut p = Project::new();
+    let bin = TempDir::new();
+    p.repo.host = host_refused_by_ssh(&bin.path());
+    p.repo.git(&["worktree", "add", "--quiet", "-b", BRANCH, &p.own()]);
+    let url = format!("http://t0ken@{}/lib.git", refusing_server());
+    let head = commit_partial_submodule(&p.repo, &p.own(), &url);
+    p.repo.git(&["push", "--quiet", "origin", &format!("main:{BRANCH}")]);
+    p.repo.git(&["config", "submodule.recurse", "true"]);
+    p.play(&p.repo.path, &p.own(), vec![], |wf, told| {
+        wf.state.watch_fixes = vec![round(&head, None)];
+
+        let e = wf.open_fix_tree(&head).unwrap_err().to_string();
+
+        assert!(e.contains(&format!("reset --quiet --hard {head}")), "{e}");
+        assert_told_without_the_token(&e, "could not read Password", &wf.state);
+        assert!(told.lines().iter().all(|line| !line.contains("t0ken")), "{:?}", told.lines());
+    });
 }
 
 /// The error of a run that tried to reach origin until it gave up, or failed at once, each try failing with said.

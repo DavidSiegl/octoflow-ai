@@ -532,7 +532,8 @@ impl From<PushError> for OrchestratorError {
 /// (crate::env::child_env), so no process it starts inherits the CI credentials, and a git among them, on either
 /// machine, reads each commit as it was made, whatever `git replace` says of it in the clone. A git command, one whose
 /// argv starts with git, also goes by the parents the commit was made with, whatever the clone's grafts file,
-/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither.
+/// commit-graph or bitmaps say, and starts no gc of its own; a git that a script starts does neither, unless the script
+/// has it so (process::Parents::in_sh).
 ///
 /// Every error is an [`OrchestratorError`] naming the command, and, over SSH, the target, unless a method says
 /// otherwise. Timeouts are in seconds; a method that names none gives each command [`DEFAULT_TIMEOUT`], and those that
@@ -721,7 +722,7 @@ pub trait Host {
     /// (origin_urls::hiding_logins).
     fn git_run(&self, cwd: &str, args: &[&str], timeout: u64) -> Result<Completed, OrchestratorError> {
         let argv = git_argv(cwd, args);
-        Ok(hiding_logins(self, cwd, &argv, self.run(&argv, None, timeout)?))
+        Ok(hiding_logins(self, cwd, &argv, &argv, self.run(&argv, None, timeout)?))
     }
 
     /// git_run, with the output verbatim, as run_verbatim gives it.
@@ -732,7 +733,7 @@ pub trait Host {
         timeout: u64,
     ) -> Result<Completed<Vec<u8>>, OrchestratorError> {
         let argv = git_argv(cwd, args);
-        Ok(hiding_logins(self, cwd, &argv, self.run_verbatim(&argv, None, timeout)?))
+        Ok(hiding_logins(self, cwd, &argv, &argv, self.run_verbatim(&argv, None, timeout)?))
     }
 
     /// Fetch the branch from origin into its remote-tracking ref (tracking_ref) and return the commit it is at. Use
@@ -2004,7 +2005,19 @@ pub(crate) fn checked_git<H: Host + ?Sized, T>(
     argv: &[&str],
     proc: Completed<T>,
 ) -> Result<T, OrchestratorError> {
-    checked(host, argv, hiding_logins(host, cwd, argv, proc))
+    checked_script(host, cwd, argv, argv, proc)
+}
+
+/// checked_git for a script, argv, that runs one git command to tell of, git: its error names that in place of the
+/// script.
+fn checked_script<H: Host + ?Sized, T>(
+    host: &H,
+    cwd: &str,
+    argv: &[&str],
+    git: &[&str],
+    proc: Completed<T>,
+) -> Result<T, OrchestratorError> {
+    checked(host, git, hiding_logins(host, cwd, argv, git, proc))
 }
 
 /// text with each "\r\n" and each lone "\r" made "\n": how the engine reads what a program printed (Host::run,
@@ -2088,7 +2101,7 @@ fn origin_read<H: Host + ?Sized>(
         }
         e => e.into(),
     })?;
-    checked_git(host, cwd, &git, decoded(exec)?)
+    checked_script(host, cwd, &argv, &git, decoded(exec)?)
 }
 
 /// Whether a yes-or-no git command answers yes: status 0 is yes, 1 is no. Errors: any other status.
@@ -2277,12 +2290,15 @@ fn clean_directories<H: Host + ?Sized>(
 
 /// `git diff args` in cwd, its output verbatim as git_verbatim gives it, whatever the user's git config and whatever
 /// directory of the repository cwd is: every path is relative to the repository's top level, a diff covers the whole
-/// repository, and a path that is not ASCII comes as its bytes rather than quoted in octal. Every `git diff` of the
-/// engine's runs through it; args are what follows `diff`. Errors: as git_verbatim's.
+/// repository, a path that is not ASCII comes as its bytes rather than quoted in octal, and a patch gives a submodule's
+/// change as the ids of its two commits. Every `git diff` of the engine's runs through it, but for
+/// staged_conflict_markers' check, which makes no patch; args are what follows `diff`. Errors: as git_verbatim's.
 pub(crate) fn git_diff<H: Host + ?Sized>(host: &H, cwd: &str, args: &[&str]) -> Result<Vec<u8>, OrchestratorError> {
     // --no-relative: under the user's diff.relative, a diff run in a subdirectory lists only that subdirectory's
     // files, named relative to it, so that a top_literal pathspec for a file elsewhere matches nothing.
-    let mut argv = vec!["-c", "core.quotePath=false", "diff", "--no-relative"];
+    // --submodule=short: under the user's diff.submodule, git makes a patch in the submodule's repository; with it, it
+    // opens none for that (origin_urls::Settings::may_go_on_to_submodules).
+    let mut argv = vec!["-c", "core.quotePath=false", "diff", "--no-relative", "--submodule=short"];
     argv.extend(args);
     host.git_verbatim(cwd, &argv)
 }
