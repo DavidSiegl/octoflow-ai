@@ -6,7 +6,8 @@
 //! worktree and branch where origin's was not rewritten (run_end_worktree.rs, watch.rs).
 
 use super::left_off_branch::{commit, git};
-use super::published_history::{building_by, new_run, project, run, run_where, Ended};
+use super::proofs::Unscanned;
+use super::published_history::{building_by, new_run, project, run_scanned_by, Ended};
 use super::pull_request::BRANCH;
 use super::run_end_worktree::{Project, URL};
 use super::watch::round;
@@ -15,6 +16,17 @@ use crate::host::tests::{put, Repo};
 use crate::state::{FixEnd, PushOnly, WatchFix};
 use crate::workflow::Workflow;
 use std::cell::RefCell;
+
+/// run_scanned_by Unscanned, where a pull request can be opened. No test here is about what a scan finds, and gitleaks'
+/// starts would take most of its time.
+fn run(repo: &Repo, state: RunState, script: Script, failing: &str) -> Ended {
+    run_where(repo, state, script, failing, true)
+}
+
+/// run, where a pull request can be opened only if opens.
+fn run_where(repo: &Repo, state: RunState, script: Script, failing: &str, opens: bool) -> Ended {
+    run_scanned_by(&Unscanned(&repo.host), repo, state, script, failing, opens)
+}
 
 /// How origin's branch is rewritten.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,21 +297,30 @@ fn published() -> (Repo, RunState, String, String) {
     (repo, ended.state, branch, commit)
 }
 
+/// The first round of a run whose branch was rewritten as how says since the run published it works from what it was
+/// rewritten to.
+fn first_round_works_from_the_rewritten_branch(how: Rewrite) {
+    let (repo, state, branch, commit) = published();
+    assert_eq!(state.published_commit.as_ref(), Some(&commit));
+    let rewritten = rewrite_branch(&repo.path, &branch, how);
+
+    let ended = run(&repo, state, vec![("build", vec![fixing(1)])], &rewritten);
+
+    let pushed = git(&repo.path, &["ls-remote", "origin", &format!("refs/heads/{branch}")]);
+    let pushed = pushed.split_whitespace().next().unwrap();
+    assert_eq!(ended.state.watch_fixes[0].ended, Some(FixEnd::Pushed(pushed.into())), "{:?}", ended.told);
+    assert_eq!(files_on(&repo.path, &rewritten, pushed), ["fixed.txt"]);
+    assert!(ended.told.contains(&moved(&branch, &commit, &rewritten)), "{:?}", ended.told);
+}
+
 #[test]
-fn the_first_round_works_from_a_branch_rewritten_since_the_run_published_it() {
-    for how in [Rewrite::Diverged, Rewrite::ToAnAncestor] {
-        let (repo, state, branch, commit) = published();
-        assert_eq!(state.published_commit.as_ref(), Some(&commit));
-        let rewritten = rewrite_branch(&repo.path, &branch, how);
+fn the_first_round_works_from_a_branch_origin_has_other_commits_on_since_the_run_published_it() {
+    first_round_works_from_the_rewritten_branch(Rewrite::Diverged);
+}
 
-        let ended = run(&repo, state, vec![("build", vec![fixing(1)])], &rewritten);
-
-        let pushed = git(&repo.path, &["ls-remote", "origin", &format!("refs/heads/{branch}")]);
-        let pushed = pushed.split_whitespace().next().unwrap();
-        assert_eq!(ended.state.watch_fixes[0].ended, Some(FixEnd::Pushed(pushed.into())), "{how:?}: {:?}", ended.told);
-        assert_eq!(files_on(&repo.path, &rewritten, pushed), ["fixed.txt"], "{how:?}");
-        assert!(ended.told.contains(&moved(&branch, &commit, &rewritten)), "{how:?}: {:?}", ended.told);
-    }
+#[test]
+fn the_first_round_works_from_a_branch_origin_has_reset_since_the_run_published_it() {
+    first_round_works_from_the_rewritten_branch(Rewrite::ToAnAncestor);
 }
 
 #[test]
@@ -322,46 +343,50 @@ fn someone_pushes(cwd: &str, branch: &str) -> String {
     git(&theirs, &["rev-parse", "HEAD"])
 }
 
+/// A round during which change changes origin's BRANCH pushes nothing, and a resume goes on from there. change is given
+/// the project's path, and returns the branch's commit after that.
+fn round_during_which_origin_s_branch_changes(change: fn(&str) -> String) {
+    let left_at = Rc::new(RefCell::new(String::new()));
+    let changed_to = Rc::clone(&left_at);
+    let round_1: Turn = Box::new(move |_, state, _| {
+        *changed_to.borrow_mut() = change(&state.cwd);
+        put(&format!("{}/first.txt", state.work_dir()), "first\n");
+        put(&format!("{}/watch-fix-1.md", state.dir()), "Fixed.\n");
+        "done".to_string()
+    });
+    in_round_1_played_by(vec![round_1, fixing(2)], BRANCH, |p, wf, head, told| {
+        let e = wf.fix_round(URL, &[]).unwrap_err().to_string();
+
+        let now = left_at.borrow().clone();
+        let said =
+            format!("origin's {BRANCH} is no longer at {head}, the commit the fix round answers: it is at {now}. ");
+        assert!(e.contains(&said) && e.contains(&format!("`git branch <name> {BRANCH}`")), "{e}");
+        let (made, at_origin) = p.branch_commits();
+        assert_eq!(at_origin.as_ref(), Some(&now));
+        assert_eq!(wf.state.watch_fixes[0].ended, None);
+
+        assert_eq!(look(wf), Ok(false), "{:?}", told.lines());
+
+        assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Dropped));
+        let lines = told.lines();
+        assert!(lines.contains(&format!("moved {BRANCH} back from {} to {head}", made.unwrap())), "{lines:?}");
+        assert_eq!(pushed_on(p, wf, &now), ["fixed.txt"]);
+    });
+}
+
 #[test]
-fn a_round_during_which_origin_s_branch_changed_pushes_nothing_and_a_resume_goes_on_from_there() {
-    // Each changes BRANCH at the origin of the project at the path given, and returns its commit after that.
-    type Change = fn(&str) -> String;
-    let changes: [(&str, Change); 3] = [
-        ("reset", |cwd| rewrite_branch(cwd, BRANCH, Rewrite::ToAnAncestor)),
-        ("amended", |cwd| rewrite_branch(cwd, BRANCH, Rewrite::Diverged)),
-        ("pushed to", |cwd| someone_pushes(cwd, BRANCH)),
-    ];
-    for (case, change) in changes {
-        let left_at = Rc::new(RefCell::new(String::new()));
-        let changed_to = Rc::clone(&left_at);
-        let round_1: Turn = Box::new(move |_, state, _| {
-            *changed_to.borrow_mut() = change(&state.cwd);
-            put(&format!("{}/first.txt", state.work_dir()), "first\n");
-            put(&format!("{}/watch-fix-1.md", state.dir()), "Fixed.\n");
-            "done".to_string()
-        });
-        in_round_1_played_by(vec![round_1, fixing(2)], BRANCH, |p, wf, head, told| {
-            let e = wf.fix_round(URL, &[]).unwrap_err().to_string();
+fn a_round_during_which_origin_s_branch_was_reset_pushes_nothing_and_a_resume_goes_on_from_there() {
+    round_during_which_origin_s_branch_changes(|cwd| rewrite_branch(cwd, BRANCH, Rewrite::ToAnAncestor));
+}
 
-            let now = left_at.borrow().clone();
-            let said =
-                format!("origin's {BRANCH} is no longer at {head}, the commit the fix round answers: it is at {now}. ");
-            assert!(e.contains(&said) && e.contains(&format!("`git branch <name> {BRANCH}`")), "{case}: {e}");
-            let (made, at_origin) = p.branch_commits();
-            assert_eq!(at_origin.as_ref(), Some(&now), "{case}");
-            assert_eq!(wf.state.watch_fixes[0].ended, None, "{case}");
+#[test]
+fn a_round_during_which_origin_s_branch_was_amended_pushes_nothing_and_a_resume_goes_on_from_there() {
+    round_during_which_origin_s_branch_changes(|cwd| rewrite_branch(cwd, BRANCH, Rewrite::Diverged));
+}
 
-            assert_eq!(look(wf), Ok(false), "{case}: {:?}", told.lines());
-
-            assert_eq!(wf.state.watch_fixes[0].ended, Some(FixEnd::Dropped), "{case}");
-            let lines = told.lines();
-            assert!(
-                lines.contains(&format!("moved {BRANCH} back from {} to {head}", made.unwrap())),
-                "{case}: {lines:?}"
-            );
-            assert_eq!(pushed_on(p, wf, &now), ["fixed.txt"], "{case}");
-        });
-    }
+#[test]
+fn a_round_during_which_origin_s_branch_was_pushed_to_pushes_nothing_and_a_resume_goes_on_from_there() {
+    round_during_which_origin_s_branch_changes(|cwd| someone_pushes(cwd, BRANCH));
 }
 
 #[test]
@@ -497,36 +522,51 @@ fn assert_opened(ended: &Ended) {
     );
 }
 
-#[test]
-fn a_publish_resumed_after_origin_s_branch_was_rewritten_pushes_nothing_until_the_human_settles_it() {
-    for how in [Rewrite::Diverged, Rewrite::ToAnAncestor] {
-        for by_origins in [true, false] {
-            let case = format!("{how:?}, by origin's: {by_origins}");
-            let (repo, state, branch, commit) = pushed_alone();
-            let now = rewrite_branch(&repo.path, &branch, how);
+/// A publish resumed after origin's branch was rewritten as how says pushes nothing until the human settles it with a
+/// command its error names: for origin's commits if by_origins, else for the run's.
+fn publish_resumed_after_a_rewrite(how: Rewrite, by_origins: bool) {
+    let (repo, state, branch, commit) = pushed_alone();
+    let now = rewrite_branch(&repo.path, &branch, how);
 
-            let ended = run(&repo, state, vec![], "");
+    let ended = run(&repo, state, vec![], "");
 
-            let e = failure(ended.outcome);
-            let said = format!(
-                "origin's {branch} is no longer at {commit}, the commit the run pushed there before: it is at {now}. "
-            );
-            assert!(e.contains(&said) && e.contains(&format!("`git reset --hard {now}`")), "{case}: {e}");
-            assert_eq!((ended.state.phase.as_str(), &ended.state.pr_url), ("publish", &None), "{case}");
-            assert_eq!(at_origin(&repo.path, &branch), now, "{case}");
+    let e = failure(ended.outcome);
+    let said =
+        format!("origin's {branch} is no longer at {commit}, the commit the run pushed there before: it is at {now}. ");
+    assert!(e.contains(&said) && e.contains(&format!("`git reset --hard {now}`")), "{e}");
+    assert_eq!((ended.state.phase.as_str(), &ended.state.pr_url), ("publish", &None));
+    assert_eq!(at_origin(&repo.path, &branch), now);
 
-            follow(&e, if by_origins { "git reset" } else { "git push" });
-            let ended = run(&repo, ended.state, vec![], "");
-            let left_at = if by_origins { &now } else { &commit };
-            assert_eq!(at_origin(&repo.path, &branch), *left_at, "{case}: {:?}", ended.told);
-            // A reset to where the run began leaves it nothing to open a pull request for.
-            if by_origins && how == Rewrite::ToAnAncestor {
-                assert!(ended.state.nothing_to_publish, "{case}: {:?}", ended.told);
-            } else {
-                assert_opened(&ended);
-            }
-        }
+    follow(&e, if by_origins { "git reset" } else { "git push" });
+    let ended = run(&repo, ended.state, vec![], "");
+    let left_at = if by_origins { &now } else { &commit };
+    assert_eq!(at_origin(&repo.path, &branch), *left_at, "{:?}", ended.told);
+    // A reset to where the run began leaves it nothing to open a pull request for.
+    if by_origins && how == Rewrite::ToAnAncestor {
+        assert!(ended.state.nothing_to_publish, "{:?}", ended.told);
+    } else {
+        assert_opened(&ended);
     }
+}
+
+#[test]
+fn a_publish_resumed_after_origin_s_branch_got_other_commits_pushes_nothing_until_the_human_takes_those() {
+    publish_resumed_after_a_rewrite(Rewrite::Diverged, true);
+}
+
+#[test]
+fn a_publish_resumed_after_origin_s_branch_got_other_commits_pushes_nothing_until_the_human_pushes_the_run_s() {
+    publish_resumed_after_a_rewrite(Rewrite::Diverged, false);
+}
+
+#[test]
+fn a_publish_resumed_after_origin_s_branch_was_reset_pushes_nothing_until_the_human_resets_the_run_s_too() {
+    publish_resumed_after_a_rewrite(Rewrite::ToAnAncestor, true);
+}
+
+#[test]
+fn a_publish_resumed_after_origin_s_branch_was_reset_pushes_nothing_until_the_human_pushes_the_run_s() {
+    publish_resumed_after_a_rewrite(Rewrite::ToAnAncestor, false);
 }
 
 #[test]
@@ -574,59 +614,78 @@ fn base_moves(cwd: &str, file: &str) {
     git(&theirs, &["push", "--quiet", "origin", "main"]);
 }
 
-#[test]
-fn a_publish_resumed_with_its_last_commit_replaced_does_not_bring_back_the_one_below_that_was_taken_off() {
-    for by_origins in [true, false] {
-        let (repo, state, branch, below) = pushed_alone();
-        let base = git(&repo.path, &["rev-parse", &format!("{below}~1")]);
-        commit(&repo.path, "more.txt");
-        let state = run_where(&repo, state, vec![], "", false).state;
-        assert_ne!(state.published_commit.as_ref(), Some(&below));
-        reset_origin(&repo.path, &branch, &base);
-        git(&repo.path, &["commit", "--quiet", "--amend", "-m", "reworded"]);
+/// A publish resumed with its last commit replaced does not bring back the one below, which was taken off origin's
+/// branch, until the human settles it with a command its error names: for origin's commits if by_origins, else for the
+/// run's.
+fn publish_resumed_with_its_last_commit_replaced(by_origins: bool) {
+    let (repo, state, branch, below) = pushed_alone();
+    let base = git(&repo.path, &["rev-parse", &format!("{below}~1")]);
+    commit(&repo.path, "more.txt");
+    let state = run_where(&repo, state, vec![], "", false).state;
+    assert_ne!(state.published_commit.as_ref(), Some(&below));
+    reset_origin(&repo.path, &branch, &base);
+    git(&repo.path, &["commit", "--quiet", "--amend", "-m", "reworded"]);
 
-        let ended = run(&repo, state, vec![], "");
+    let ended = run(&repo, state, vec![], "");
 
-        let e = failure(ended.outcome);
-        assert!(e.contains(&format!("it is at {base}. The run's own still has commits that were taken off")), "{e}");
+    let e = failure(ended.outcome);
+    assert!(e.contains(&format!("it is at {base}. The run's own still has commits that were taken off")), "{e}");
+    assert_eq!(at_origin(&repo.path, &branch), base);
+
+    follow(&e, if by_origins { "git reset" } else { "git push" });
+    let ended = run(&repo, ended.state, vec![], "");
+    if by_origins {
+        assert!(ended.state.nothing_to_publish, "{:?}", ended.told);
         assert_eq!(at_origin(&repo.path, &branch), base);
-
-        follow(&e, if by_origins { "git reset" } else { "git push" });
-        let ended = run(&repo, ended.state, vec![], "");
-        if by_origins {
-            assert!(ended.state.nothing_to_publish, "{:?}", ended.told);
-            assert_eq!(at_origin(&repo.path, &branch), base);
-        } else {
-            assert_opened(&ended);
-            assert_eq!(files_on(&repo.path, &below, &at_origin(&repo.path, &branch)), ["more.txt"]);
-        }
+    } else {
+        assert_opened(&ended);
+        assert_eq!(files_on(&repo.path, &below, &at_origin(&repo.path, &branch)), ["more.txt"]);
     }
 }
 
 #[test]
-fn a_publish_resumed_after_someone_pushed_on_top_goes_on_as_its_error_says_though_the_base_moves() {
-    for by_origins in [true, false] {
-        let (repo, state, branch, commit) = pushed_alone();
-        let theirs = someone_pushes(&repo.path, &branch);
-        base_moves(&repo.path, "base1.txt");
+fn a_publish_resumed_with_its_last_commit_replaced_stays_without_the_one_below_once_the_human_takes_origin_s() {
+    publish_resumed_with_its_last_commit_replaced(true);
+}
 
-        let ended = run(&repo, state, vec![], "");
+#[test]
+fn a_publish_resumed_with_its_last_commit_replaced_brings_back_the_one_below_only_once_the_human_pushes_it() {
+    publish_resumed_with_its_last_commit_replaced(false);
+}
 
-        let e = failure(ended.outcome);
-        assert!(e.contains(&format!("it is at {theirs}. The run's own is not on top of that. ")), "{e}");
-        assert_eq!(at_origin(&repo.path, &branch), theirs);
+/// A publish resumed after someone pushed on top goes on, though the base moves, once the human settles it with a
+/// command its error names: for origin's commits if by_origins, else for the run's.
+fn publish_resumed_after_someone_pushed_on_top(by_origins: bool) {
+    let (repo, state, branch, commit) = pushed_alone();
+    let theirs = someone_pushes(&repo.path, &branch);
+    base_moves(&repo.path, "base1.txt");
 
-        follow(&e, if by_origins { "git reset" } else { "git push" });
-        // The second push is over the first's merge.
-        let ended = run_where(&repo, ended.state, vec![], "", false);
-        assert!(failure(ended.outcome).contains("did not answer"), "{:?}", ended.told);
-        base_moves(&repo.path, "base2.txt");
-        assert_opened(&run(&repo, ended.state, vec![], ""));
-        let mut files = files_on(&repo.path, &commit, &at_origin(&repo.path, &branch));
-        files.sort();
-        let base = ["base1.txt", "base2.txt"];
-        assert_eq!(files, if by_origins { [&base[..], &["theirs.txt"]].concat() } else { base.to_vec() });
-    }
+    let ended = run(&repo, state, vec![], "");
+
+    let e = failure(ended.outcome);
+    assert!(e.contains(&format!("it is at {theirs}. The run's own is not on top of that. ")), "{e}");
+    assert_eq!(at_origin(&repo.path, &branch), theirs);
+
+    follow(&e, if by_origins { "git reset" } else { "git push" });
+    // The second push is over the first's merge.
+    let ended = run_where(&repo, ended.state, vec![], "", false);
+    assert!(failure(ended.outcome).contains("did not answer"), "{:?}", ended.told);
+    base_moves(&repo.path, "base2.txt");
+    assert_opened(&run(&repo, ended.state, vec![], ""));
+    let mut files = files_on(&repo.path, &commit, &at_origin(&repo.path, &branch));
+    files.sort();
+    let base = ["base1.txt", "base2.txt"];
+    assert_eq!(files, if by_origins { [&base[..], &["theirs.txt"]].concat() } else { base.to_vec() });
+}
+
+#[test]
+fn a_publish_resumed_after_someone_pushed_on_top_goes_on_from_their_commit_though_the_base_moves() {
+    publish_resumed_after_someone_pushed_on_top(true);
+}
+
+#[test]
+fn a_publish_resumed_after_someone_pushed_on_top_goes_on_without_their_commit_though_the_base_moves() {
+    publish_resumed_after_someone_pushed_on_top(false);
 }
 
 #[test]
@@ -644,61 +703,86 @@ fn a_publish_resumed_after_a_reset_takes_the_base_s_commits_it_had_merged_for_no
     assert_eq!(files_on(&repo.path, &commit, &at_origin(&repo.path, &branch)), ["base1.txt"]);
 }
 
-#[test]
-fn a_publish_resumed_with_its_commit_amended_on_the_run_s_branch_alone_says_how_to_publish_it() {
-    // merged: whether that commit is a merge of the moved base, on which the amended one and it both have two parents.
-    for merged in [false, true] {
-        let (repo, mut state, branch, _) = pushed_alone();
-        if merged {
-            base_moves(&repo.path, "base1.txt");
-            state = run_where(&repo, state, vec![], "", false).state;
-        }
-        let pushed = at_origin(&repo.path, &branch);
-        git(&repo.path, &["commit", "--quiet", "--amend", "-m", "reworded"]);
-
-        let ended = run(&repo, state, vec![], "");
-
-        let e = failure(ended.outcome);
-        let said = format!("is at {pushed}, as the run pushed it before. The run's own is not on top of that. ");
-        assert!(e.contains(&said), "{merged}: {e}");
-        assert_eq!(at_origin(&repo.path, &branch), pushed, "{merged}");
-        follow(&e, "git push");
-        assert_opened(&run(&repo, ended.state, vec![], ""));
-        assert_eq!(at_origin(&repo.path, &branch), git(&repo.path, &["rev-parse", &branch]), "{merged}");
+/// A publish resumed with its commit amended on the run's branch alone says how to publish it. merged: whether that
+/// commit is a merge of the moved base, on which the amended one and it both have two parents.
+fn publish_resumed_with_its_commit_amended(merged: bool) {
+    let (repo, mut state, branch, _) = pushed_alone();
+    if merged {
+        base_moves(&repo.path, "base1.txt");
+        state = run_where(&repo, state, vec![], "", false).state;
     }
+    let pushed = at_origin(&repo.path, &branch);
+    git(&repo.path, &["commit", "--quiet", "--amend", "-m", "reworded"]);
+
+    let ended = run(&repo, state, vec![], "");
+
+    let e = failure(ended.outcome);
+    let said = format!("is at {pushed}, as the run pushed it before. The run's own is not on top of that. ");
+    assert!(e.contains(&said), "{e}");
+    assert_eq!(at_origin(&repo.path, &branch), pushed);
+    follow(&e, "git push");
+    assert_opened(&run(&repo, ended.state, vec![], ""));
+    assert_eq!(at_origin(&repo.path, &branch), git(&repo.path, &["rev-parse", &branch]));
 }
 
 #[test]
-fn a_publish_resumed_with_a_merge_of_two_commits_amended_goes_on_after_either_command_its_error_names() {
-    // reset: whether origin's branch was reset to below both commits.
-    for (reset, way) in [(false, "git reset"), (false, "git push"), (true, "git reset"), (true, "git push")] {
-        let case = format!("reset: {reset}, {way}");
-        let (repo, state, branch, below) = pushed_alone();
-        repo.git(&["switch", "--quiet", "-c", "side"]);
-        commit(&repo.path, "side.txt");
-        repo.git(&["switch", "--quiet", &branch]);
-        commit(&repo.path, "more.txt");
-        git(&repo.path, &["merge", "--quiet", "--no-edit", "side"]);
-        let state = run_where(&repo, state, vec![], "", false).state;
-        let merge = at_origin(&repo.path, &branch);
-        assert_eq!((state.published_commit.as_ref(), &merge), (Some(&merge), &git(&repo.path, &["rev-parse", "HEAD"])));
-        if reset {
-            reset_origin(&repo.path, &branch, &below);
-        }
-        git(&repo.path, &["commit", "--quiet", "--amend", "-m", "reworded"]);
-        let amended = git(&repo.path, &["rev-parse", "HEAD"]);
-        let left = if reset { &below } else { &merge };
+fn a_publish_resumed_with_its_commit_amended_on_the_run_s_branch_alone_says_how_to_publish_it() {
+    publish_resumed_with_its_commit_amended(false);
+}
 
-        let ended = run(&repo, state, vec![], "");
+#[test]
+fn a_publish_resumed_with_its_merge_of_the_base_amended_on_the_run_s_branch_alone_says_how_to_publish_it() {
+    publish_resumed_with_its_commit_amended(true);
+}
 
-        let e = failure(ended.outcome);
-        assert!(e.contains("The run's own "), "{case}: {e}");
-        assert_eq!(at_origin(&repo.path, &branch), *left, "{case}");
-        follow(&e, way);
-        assert_opened(&run(&repo, ended.state, vec![], ""));
-        let want = if way == "git reset" { left } else { &amended };
-        assert_eq!(at_origin(&repo.path, &branch), *want, "{case}");
+/// A publish resumed with a merge of two commits amended goes on after the command of its error that begins with way,
+/// "git reset" or "git push". reset: whether origin's branch was reset to below both commits.
+fn publish_resumed_with_a_merge_of_two_commits_amended(reset: bool, way: &str) {
+    let (repo, state, branch, below) = pushed_alone();
+    repo.git(&["switch", "--quiet", "-c", "side"]);
+    commit(&repo.path, "side.txt");
+    repo.git(&["switch", "--quiet", &branch]);
+    commit(&repo.path, "more.txt");
+    git(&repo.path, &["merge", "--quiet", "--no-edit", "side"]);
+    let state = run_where(&repo, state, vec![], "", false).state;
+    let merge = at_origin(&repo.path, &branch);
+    assert_eq!((state.published_commit.as_ref(), &merge), (Some(&merge), &git(&repo.path, &["rev-parse", "HEAD"])));
+    if reset {
+        reset_origin(&repo.path, &branch, &below);
     }
+    git(&repo.path, &["commit", "--quiet", "--amend", "-m", "reworded"]);
+    let amended = git(&repo.path, &["rev-parse", "HEAD"]);
+    let left = if reset { &below } else { &merge };
+
+    let ended = run(&repo, state, vec![], "");
+
+    let e = failure(ended.outcome);
+    assert!(e.contains("The run's own "), "{e}");
+    assert_eq!(at_origin(&repo.path, &branch), *left);
+    follow(&e, way);
+    assert_opened(&run(&repo, ended.state, vec![], ""));
+    let want = if way == "git reset" { left } else { &amended };
+    assert_eq!(at_origin(&repo.path, &branch), *want);
+}
+
+#[test]
+fn a_publish_resumed_with_a_merge_of_two_commits_amended_goes_on_after_the_reset_its_error_names() {
+    publish_resumed_with_a_merge_of_two_commits_amended(false, "git reset");
+}
+
+#[test]
+fn a_publish_resumed_with_a_merge_of_two_commits_amended_goes_on_after_the_push_its_error_names() {
+    publish_resumed_with_a_merge_of_two_commits_amended(false, "git push");
+}
+
+#[test]
+fn a_publish_resumed_with_a_merge_amended_where_origin_s_branch_was_reset_goes_on_after_the_reset_its_error_names() {
+    publish_resumed_with_a_merge_of_two_commits_amended(true, "git reset");
+}
+
+#[test]
+fn a_publish_resumed_with_a_merge_amended_where_origin_s_branch_was_reset_goes_on_after_the_push_its_error_names() {
+    publish_resumed_with_a_merge_of_two_commits_amended(true, "git push");
 }
 
 /// Delete the base branch of the origin of the project at cwd, which a push may not do to the branch its HEAD names.
@@ -871,26 +955,39 @@ fn a_push_a_mirror_refuses_counts_by_the_commit_pushed_though_the_branch_moved_m
     assert!(ended.told.iter().any(|line| line.starts_with(&said)), "{:?}", ended.told);
 }
 
+/// A publish resumed with origin's branch untouched pushes what is new and opens the pull request. more: whether the
+/// run's branch got another commit since; behind: whether a mirror of origin's lost the branch's.
+fn publish_resumed_with_origin_s_branch_untouched(more: bool, behind: bool) {
+    let (repo, mut state, branch, commit) = pushed_alone();
+    if behind {
+        mirrored(&repo.path, &branch, &git(&repo.path, &["rev-parse", &format!("{commit}~1")]));
+        state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
+    }
+    if more {
+        self::commit(&repo.path, "more.txt");
+    }
+
+    let ended = run(&repo, state, vec![], "");
+
+    assert_opened(&ended);
+    let at = at_origin(&repo.path, &branch);
+    assert_eq!((at == commit, Some(&at)), (!more, ended.state.published_commit.as_ref()));
+    assert_eq!(files_on(&repo.path, &commit, &at), if more { vec!["more.txt"] } else { vec![] });
+    let told = ended.told.iter().any(|line| line.starts_with(&not_everywhere(&branch, &at)));
+    assert_eq!(told, behind, "{:?}", ended.told);
+}
+
+#[test]
+fn a_publish_resumed_with_origin_s_branch_untouched_and_nothing_new_opens_the_pull_request() {
+    publish_resumed_with_origin_s_branch_untouched(false, false);
+}
+
 #[test]
 fn a_publish_resumed_with_origin_s_branch_untouched_pushes_what_is_new_and_opens_the_pull_request() {
-    // more: whether the run's branch got another commit since; behind: whether a mirror of origin's lost the branch's.
-    for (more, behind) in [(false, false), (true, false), (true, true)] {
-        let (repo, mut state, branch, commit) = pushed_alone();
-        if behind {
-            mirrored(&repo.path, &branch, &git(&repo.path, &["rev-parse", &format!("{commit}~1")]));
-            state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
-        }
-        if more {
-            self::commit(&repo.path, "more.txt");
-        }
+    publish_resumed_with_origin_s_branch_untouched(true, false);
+}
 
-        let ended = run(&repo, state, vec![], "");
-
-        assert_opened(&ended);
-        let at = at_origin(&repo.path, &branch);
-        assert_eq!((at == commit, Some(&at)), (!more, ended.state.published_commit.as_ref()));
-        assert_eq!(files_on(&repo.path, &commit, &at), if more { vec!["more.txt"] } else { vec![] });
-        let told = ended.told.iter().any(|line| line.starts_with(&not_everywhere(&branch, &at)));
-        assert_eq!(told, behind, "{:?}", ended.told);
-    }
+#[test]
+fn a_publish_resumed_with_origin_s_branch_untouched_pushes_what_is_new_though_a_mirror_is_behind() {
+    publish_resumed_with_origin_s_branch_untouched(true, true);
 }
