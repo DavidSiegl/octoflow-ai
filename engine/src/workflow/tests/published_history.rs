@@ -29,9 +29,9 @@ use crate::workflow::Collaborators;
 const PLANTED_KEY: &str = concat!("AKIA", "QX3TNM7P", "ZB4RKWLE");
 const URL: &str = "https://github.com/o/r/pull/1";
 
-/// The repository's Host, but for its scans, which are scanner's, and for what it asks of GitHub, where its pull request
-/// 1 is opened (Unscanned) and, at the first look of a run that watches it, has a failed check at the head that failing names. A later look,
-/// which a run comes to only once it pushed its fix, ends the run.
+/// The repository's Host, but for its scans, which are scanner's, and for what it asks of GitHub, where its pull
+/// request 1 is opened (Unscanned) and, at the first look of a run that watches it, has a failed check at the head that
+/// failing names. A later look, which a run comes to only once it pushed its fix, ends the run.
 struct OnGitHub<'h> {
     host: Unscanned<'h>,
     scanner: &'h dyn Host,
