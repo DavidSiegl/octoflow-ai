@@ -619,8 +619,11 @@ fn a_fetch_that_goes_on_by_a_grafts_file_says_so_in_place_of_gits_words() {
     repo.git(&["reset", "--quiet", "--hard", repo.base()]);
     let origin = with_an_origin_of_its_own(&repo);
     let tree = format!("{}^{{tree}}", repo.base());
-    let new = repo.git(&["-C", &origin, "commit-tree", &tree, "-p", repo.base(), "-m", "new"]).trim().to_string();
-    repo.git(&["-C", &origin, "update-ref", "refs/heads/main", &new]);
+    // The origin has none of the identity Repo sets, nor need the machine have one.
+    let author = ["-C", &origin, "-c", "user.name=t", "-c", "user.email=t@example.com"];
+    let new = repo.git(&[&author[..], &["commit-tree", &tree, "-p", repo.base(), "-m", "new"]].concat());
+    let new = new.trim();
+    repo.git(&["-C", &origin, "update-ref", "refs/heads/main", new]);
     repo.put(".git/info/grafts", &format!("{new} {joined}\n"));
     let e = repo.host.fetch(&repo.path, "main").unwrap_err().0;
     assert_without_a_login(&e, "could not read Password", "fetch");
