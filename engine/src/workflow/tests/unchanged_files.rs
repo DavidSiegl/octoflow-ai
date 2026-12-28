@@ -59,7 +59,7 @@ fn a_round_whose_rebased_branch_was_reset_at_the_resume_is_asked_once_more() {
         commit(&p.repo.path, "newer.txt");
 
         let refused = go_on(wf).unwrap_err();
-        assert!(refused.contains("non-fast-forward"), "{refused}");
+        assert!(refused.contains("non-fast-forward") && !refused.contains("is no longer at"), "{refused}");
         assert_nothing_said(p, wf, head);
         go_on(wf).unwrap();
 

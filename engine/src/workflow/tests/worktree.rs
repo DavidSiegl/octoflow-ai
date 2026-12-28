@@ -234,7 +234,7 @@ fn a_pushed_branch_tracks_origin_s_after_the_first_push_and_a_later_one() {
             for message in ["first", "later"] {
                 repo.host.git(&wd, &["commit", "--quiet", "--allow-empty", "-m", message]).unwrap();
                 repo.host.git(&wd, &["tag", "--force", "-a", "-m", "a note", RUN_BRANCH, "HEAD"]).unwrap();
-                wf.push_branch(&wd, repo.base(), "leaks.json").unwrap();
+                wf.push_branch(&wd, repo.base(), "leaks.json", None).unwrap();
                 let pushed = repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap();
                 assert_eq!(pushed, repo.host.git_head(&wd).unwrap(), "{message}, {case}");
                 assert_eq!(repo.host.git(&origin, &["tag"]).unwrap(), "", "{message}, {case}");
@@ -278,7 +278,7 @@ fn a_commit_the_branch_gets_during_the_push_is_told_as_local() {
     (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
     state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
     proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
-        wf.push_branch(&repo.path, repo.base(), "leaks.json").unwrap();
+        wf.push_branch(&repo.path, repo.base(), "leaks.json", None).unwrap();
         assert_eq!(repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap().as_ref(), Some(&commit));
         let local = repo.host.git_head(&repo.path).unwrap().unwrap();
         assert_ne!(local, commit);
@@ -312,7 +312,7 @@ fn a_pushed_branch_whose_upstream_cannot_be_set_is_pushed_and_the_failure_logged
     (state.base, state.branch) = (repo.base.clone(), Some(RUN_BRANCH.into()));
     state.origin_urls = repo.host.origin_urls(&repo.path).unwrap();
     proving_on(&Unscanned(&repo.host), &interrupt, state, |wf, told| {
-        wf.push_branch(&repo.path, repo.base(), "leaks.json").unwrap();
+        wf.push_branch(&repo.path, repo.base(), "leaks.json", None).unwrap();
         assert_eq!(repo.host.remote_branch_commit(&repo.path, RUN_BRANCH).unwrap(), Some(commit));
         let lines = told.lines();
         let said = format!("pushed {RUN_BRANCH}, but could not set its upstream to origin's branch: ");

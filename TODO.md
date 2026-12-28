@@ -297,8 +297,8 @@ is rewritten to say what is left. The quality gate's entries moved with it to
   branch --force <branch> A`, which takes C off the branch, leaving it to the reflog" (the log names it). C is a commit
   made after the push, or during it, which the push logs. Likewise `commit_fix` reads HEAD before `push_branch` reads the
   branch, so a commit landing between the two is pushed while the round records the earlier one. What would close it: a
-  round that starts only from A, or tells C apart from its own commit, and records the commit `Host::push_branch`
-  returns.
+  round that starts only from A, or tells C apart from its own commit, and records the commit
+  `Workflow::push_branch` returns.
 - **A conflict round can skip its merge where HEAD's commit cannot be read.** By reading, 2026-12-28 (review 621, F2):
   `Host::git_head` (`engine/src/host.rs`) answers None for any failure of git's, a lost SSH connection included, and
   `conflict_prompt` (`engine/src/workflow/watch.rs`) takes None, being other than the pull request's head, for the

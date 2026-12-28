@@ -963,10 +963,20 @@ impl FakeState {
     }
 
     /// `git push` to origin: a commit, as `<commit>^{commit}`, to a branch in full, which remote then holds at that
-    /// commit, with a tracking branch; or the delete of a branch from remote with a lease, which fails unless remote
-    /// has it at the commit the lease names ("None" for no branch), and drops its tracking branch too.
+    /// commit, with a tracking branch; or the delete of a branch from remote, which drops its tracking branch too. With
+    /// a lease, as the delete always has, either fails unless remote has the branch at the commit the lease names
+    /// ("None" for no branch).
     fn git_push(&mut self, args: &[&str]) -> Completed {
-        match args {
+        if let Some((git_ref, commit)) =
+            args.iter().find_map(|arg| arg.strip_prefix("--force-with-lease=")?.split_once(':'))
+        {
+            let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
+            if self.remote.get(b).map_or("None", String::as_str) != commit {
+                return Completed::new(1, "", &format!(" ! [rejected]        {b} (stale info)"));
+            }
+        }
+        let args: Vec<&str> = args.iter().filter(|arg| !arg.starts_with("--force-with-lease=")).copied().collect();
+        match args[..] {
             ["push", "--quiet", "--no-follow-tags", "origin", refspec] => {
                 let (commit, b) = refspec
                     .split_once("^{commit}:refs/heads/")
@@ -974,18 +984,12 @@ impl FakeState {
                 self.remote.insert(b.to_string(), commit.to_string());
                 self.tracking.insert(b.to_string());
             }
-            ["push", "--quiet", "--no-follow-tags", lease, "origin", "--delete", git_ref]
-                if lease.starts_with("--force-with-lease=") =>
-            {
+            ["push", "--quiet", "--no-follow-tags", "origin", "--delete", git_ref] => {
                 let b = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
-                let at = self.remote.get(b).map_or("None", String::as_str);
-                if *lease != format!("--force-with-lease={git_ref}:{at}") {
-                    return Completed::new(1, "", &format!(" ! [rejected]        {b} (stale info)"));
-                }
                 self.remote.shift_remove(b);
                 self.tracking.remove(b);
             }
-            _ => unplayed(args),
+            _ => unplayed(&args),
         }
         ok("")
     }

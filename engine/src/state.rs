@@ -61,9 +61,9 @@ pub enum PushOnly {
 /// state.json is one line of JSON, an object: "format", STATE_FORMAT, then these fields in this order, then the fields
 /// of unknown. Every field that is not an Option must be there, but verdicts, which a state saved by an earlier release
 /// lacks, nothing_to_publish, base_owed, watch_pr, answer_reviews, tree_by_hand and refs_by_id, saved only when true,
-/// start_commit, head_before_turns, origin_urls, merged_base, push_only, issue, watch and setup_owed, saved only when
-/// set, and review_bots, open_questions, max_watch_fixes, watch_fixes and brought_over, saved only when not at their
-/// defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
+/// start_commit, head_before_turns, origin_urls, merged_base, published_commit, push_only, issue, watch and setup_owed,
+/// saved only when set, and review_bots, open_questions, max_watch_fixes, watch_fixes and brought_over, saved only when
+/// not at their defaults; a missing Option is None. The engine's own records are typed (AgentRecord, TurnRecord, Owner,
 /// QualityRound, Blocked, Restored, ProofRun, SourceIssue), each keeping the keys it does not know, so a record a later
 /// release wrote is written back as it was read, and one that does not read as its type makes the whole state
 /// unreadable (from_saved). ci, a dropped Jenkins build, and workflow_definition, which crate::workflow_file reads,
@@ -142,6 +142,13 @@ pub struct RunState {
     /// commit id, held to one as base is. Saved only when set.
     #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
     pub merged_base: Option<String>,
+    /// The commit publish pushed as the run's branch, which the pull request it then opened had as its head: by it a
+    /// publish resumed before that was open tells what was taken off origin's branch since, and the watch, as by the
+    /// heads of its fix rounds (WatchFix::pull_request_heads), that origin's branch was rewritten. None until that
+    /// push, for a run that found nothing to publish, and for every run published before this field. A full commit id,
+    /// held to one as base is. Saved only when set.
+    #[serde(default, deserialize_with = "optional_commit_id", skip_serializing_if = "Option::is_none")]
+    pub published_commit: Option<String>,
     /// The run's own branch, saved just before the run makes it, so that a branch of its name which is not saved here
     /// is not the run's (Workflow::switch_to_branch); None before that, and again once publish deleted it for a run
     /// with nothing to publish, which it does unless crate::run_branch::branch_fate keeps it. A name
@@ -1219,6 +1226,7 @@ impl RunState {
             origin_urls: None,
             base_branch: None,
             merged_base: None,
+            published_commit: None,
             branch: None,
             pr_url: None,
             nothing_to_publish: false,
@@ -1867,9 +1875,9 @@ fn blank_fields() -> Object {
         unreachable!("a run state is an object")
     };
     // The fields a state leaves out at their defaults: backend for a herdr run, nothing_to_publish, push_only,
-    // base_owed, start_commit, head_before_turns, origin_urls, merged_base, issue, watch_pr, answer_reviews,
-    // review_bots, watch, open_questions, max_watch_fixes, watch_fixes, setup_owed, tree_by_hand, brought_over and
-    // refs_by_id.
+    // base_owed, start_commit, head_before_turns, origin_urls, merged_base, published_commit, issue, watch_pr,
+    // answer_reviews, review_bots, watch, open_questions, max_watch_fixes, watch_fixes, setup_owed, tree_by_hand,
+    // brought_over and refs_by_id.
     fields.insert("backend".into(), Value::from("herdr"));
     fields.insert("nothing_to_publish".into(), Value::Bool(false));
     fields.insert("push_only".into(), Value::Null);
@@ -1879,6 +1887,7 @@ fn blank_fields() -> Object {
     fields.insert("head_before_turns".into(), Value::Null);
     fields.insert("origin_urls".into(), Value::Null);
     fields.insert("merged_base".into(), Value::Null);
+    fields.insert("published_commit".into(), Value::Null);
     fields.insert("watch_pr".into(), Value::Bool(false));
     fields.insert("answer_reviews".into(), Value::Bool(false));
     fields.insert("review_bots".into(), Value::Array(vec![]));

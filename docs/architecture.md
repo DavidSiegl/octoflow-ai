@@ -136,7 +136,8 @@ Then `walk` takes the steps in order, in `work_dir`:
   count.
 - `publish`, only with a pull request: `publish` commits, merges `origin`'s base branch in (recording `conflicts` and
   aborting when it conflicts, else `merged_base`, the commit merged, when it made a merge commit), pushes and records
-  `pr_url`, skipping any step already done. After `resume --no-pr` (`push_only`) it merges nothing and opens nothing: it
+  `published_commit`, the commit pushed, and `pr_url`, skipping any step already done but the push, which a resume
+  repeats until the pull request is open. After `resume --no-pr` (`push_only`) it merges nothing and opens nothing: it
   commits, pushes and records `push_only` as `pushed`. Then `leave_work_dir` checks the base branch out again, or in a
   worktree run removes the worktree if it is the run's own (`run_worktree`), only logging a failure.
 - `done`: `end_done_run` counts tokens and writes the summary and metrics, `owner` is cleared,

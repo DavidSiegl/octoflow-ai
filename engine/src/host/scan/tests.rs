@@ -4,7 +4,7 @@
 use super::*;
 use crate::error::shortened;
 use crate::host::tests::{environment, put, read, tool, FakeSsh, Repo, FAKE_TOKEN};
-use crate::host::{ProcessHost, PushError, GATE_SCANS, PUSH_SCANS};
+use crate::host::{ProcessHost, PushError, PushTo, GATE_SCANS, PUSH_SCANS};
 use crate::interrupt::Interrupt;
 use crate::test_support::oracle;
 
@@ -73,10 +73,13 @@ pub(in crate::host) fn published(host: &ProcessHost, cwd: &str, commit: &str) ->
     host.published(cwd, commit, &origin).unwrap_or_else(|e| panic!("{cwd}: {e}"))
 }
 
-/// Host::push_branch from the checkout at cwd, to origin by the URLs it has now.
+/// Host::push_branch of the commit branch is at from the checkout at cwd, to origin by the URLs it has now; returns
+/// that commit.
 fn push_to_origin(host: &ProcessHost, cwd: &str, branch: &str, base: &str, report: &str) -> Result<String, PushError> {
     let published = published(host, cwd, &format!("refs/heads/{branch}"));
-    host.push_branch(cwd, cwd, branch, base, report, &published)
+    let commit = host.branch_commit(cwd, branch)?.expect("the branch");
+    host.push_branch(cwd, cwd, PushTo { commit: &commit, branch, over: None }, base, report, &published)?;
+    Ok(commit)
 }
 
 /// The scan's setup: a repository whose base holds a.txt, pushed to a bare origin outside it, and a Host
@@ -584,9 +587,67 @@ fn push_branch_refuses_a_push_that_is_no_fast_forward() {
     s.repo.git(&["commit", "--quiet", "--amend", "-m", "rewritten"]);
     let report = format!("{}/leaks.json", s.run_dir);
     let pushed = push_to_origin(&s.repo.host, &s.repo.path, "x", s.repo.base(), &report);
-    let Err(PushError::Failed(e)) = pushed else { panic!("not refused as a failed push: {pushed:?}") };
+    let Err(PushError::ByGit(e)) = pushed else { panic!("not refused as a failed push: {pushed:?}") };
     assert!(e.0.contains("non-fast-forward"), "{e}");
     assert_eq!(s.repo.host.remote_branch_commit(&s.repo.path, "x").unwrap(), Some(theirs));
+}
+
+/// Where a push over the commit x is pushed at first finds x.
+enum Found {
+    Unmoved,
+    ResetToAnAncestor,
+    Gone,
+}
+
+#[test]
+fn push_branch_over_a_commit_pushes_only_onto_that_one_and_only_what_is_on_top_of_it() {
+    // on_top: whether what is pushed is made on top of the commit x had, or in place of it.
+    for (on_top, found, refused_for) in [
+        (true, Found::Unmoved, None),
+        (true, Found::ResetToAnAncestor, Some("stale info")),
+        (true, Found::Gone, Some("stale info")),
+        (false, Found::Unmoved, Some("non-fast-forward")),
+        (false, Found::ResetToAnAncestor, Some("non-fast-forward")),
+    ] {
+        let s = Scan::new();
+        s.repo.git(&["switch", "--quiet", "-c", "x"]);
+        let over = s.repo.commit(&[("b.txt", "b\n")], "over");
+        s.repo.git(&["push", "--quiet", "origin", "x"]);
+        let extra: &[&str] = if on_top { &["--allow-empty"] } else { &["--amend"] };
+        s.repo.git(&[&["commit", "--quiet", "-m", "mine"], extra].concat());
+        let there = match found {
+            Found::Unmoved => Some(over.clone()),
+            Found::ResetToAnAncestor => Some(s.repo.base().to_string()),
+            Found::Gone => None,
+        };
+        // In origin itself, so that no ref of the clone's says so.
+        match &there {
+            Some(commit) => s.repo.host.git(&s.origin, &["update-ref", "refs/heads/x", commit]).unwrap(),
+            None => s.repo.host.git(&s.origin, &["update-ref", "-d", "refs/heads/x"]).unwrap(),
+        };
+        let (host, cwd) = (&s.repo.host, &s.repo.path);
+        let report = format!("{}/leaks.json", s.run_dir);
+        let commit = host.branch_commit(cwd, "x").unwrap().unwrap();
+        let to = PushTo { commit: &commit, branch: "x", over: Some(&over) };
+
+        let pushed = host.push_branch(cwd, cwd, to, s.repo.base(), &report, &published(host, cwd, "refs/heads/x"));
+
+        let case = format!("on top: {on_top}, refused for {refused_for:?}, {there:?}");
+        let at_origin = host.remote_branch_commit(cwd, "x").unwrap();
+        match refused_for {
+            None => assert_eq!((pushed, at_origin), (Ok(()), Some(commit)), "{case}"),
+            Some(why) => {
+                // What is not on top is refused before git is asked, whose lease would let it through.
+                let e = match pushed {
+                    Err(PushError::ByGit(e)) if on_top => e,
+                    Err(PushError::Failed(e)) if !on_top => e,
+                    _ => panic!("{case}: {pushed:?}"),
+                };
+                assert!(e.0.contains(why), "{case}: {e}");
+                assert_eq!(at_origin, there, "{case}");
+            }
+        }
+    }
 }
 
 /// git takes `+main` for a branch's name, and in a push's argument for main, forced.
@@ -1573,7 +1634,8 @@ fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done()
     r.git(&["worktree", "add", "--quiet", "-b", "x", &tree]);
     let report = format!("{}/leaks-publish.json", s.run_dir);
     let published = r.host.published(&r.path, "x", &origin).unwrap();
-    let push = || r.host.push_branch(&tree, &r.path, "x", r.base(), &report, &published);
+    let to = PushTo { commit: r.base(), branch: "x", over: None };
+    let push = || r.host.push_branch(&tree, &r.path, to, r.base(), &report, &published);
     s.mode(&format!("runs:git -C '{tree}' config --worktree remote.origin.pushurl '{other}'"));
 
     let Err(PushError::Failed(e)) = push() else { panic!("pushed to {other}") };
@@ -1582,5 +1644,6 @@ fn a_push_from_a_worktree_goes_by_the_urls_git_has_there_once_the_scan_is_done()
     assert_eq!(r.git(&["ls-remote", "--heads", &other, "x"]), "");
     s.mode("clean");
     r.host.git(&tree, &["config", "--worktree", "--unset", "remote.origin.pushurl"]).unwrap();
-    assert_eq!(push(), Ok(r.base().to_string()));
+    assert_eq!(push(), Ok(()));
+    assert!(r.git(&["ls-remote", "--heads", &s.origin, "x"]).starts_with(r.base()));
 }

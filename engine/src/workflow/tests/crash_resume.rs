@@ -214,7 +214,11 @@ impl World {
         let calls = herdr.calls.iter().filter(|c| !matches!(c, Call::Prompt { .. }));
         effects.insert("herdr", calls.map(|c| format!("{c:?}")).collect());
         let git = h.git_log.iter().filter(|(_, args)| changes_git.contains(&args[0].as_str()));
-        effects.insert("git", git.map(|(cwd, args)| format!("{cwd}: {}", args.join(" "))).collect());
+        // A resumed publish names the commit origin's branch is at, and the first one none; the push is the same.
+        let words = |args: &[String]| -> Vec<String> {
+            args.iter().filter(|arg| !arg.starts_with("--force-with-lease=")).cloned().collect()
+        };
+        effects.insert("git", git.map(|(cwd, args)| format!("{cwd}: {}", words(args).join(" "))).collect());
         effects.insert("snapshot", h.snapshots.iter().map(|s| format!("{s:?}")).collect());
         effects.insert("restore", h.restores.iter().map(|r| format!("{r:?}")).collect());
         let opened = h.prs.iter().map(|pr| format!("{pr:?}"));
@@ -265,7 +269,8 @@ fn agent_turn(
 fn idempotent(kind: &str, effect: &str) -> bool {
     match kind {
         // Workflow::check_repo fast-forwards the base branch (Host::fast_forward) at each start in round 0.
-        "git" => effect.contains(" merge --ff-only "),
+        // publish pushes again what it pushed when its pull request is not open yet: origin has it, and nothing moves.
+        "git" => effect.contains(" merge --ff-only ") || effect.contains(" push "),
         // A snapshot moves no ref; a lock's snapshot, a resume before the run moves on takes again, harmlessly
         // (Workflow::hold_locks).
         "snapshot" => true,
