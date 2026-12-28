@@ -55,6 +55,12 @@ that started its first quality round, so updating octoflow updates the gate for 
   so a secret in it, such as a `.p12` keystore, is pushed unreported. git treats a file as binary when either side has
   a NUL in its first 8000 bytes or is larger than 512 MiB; your git configuration and attribute files do not count,
   nor does the repository's `.gitattributes`. A text file that replaces a binary one is not scanned either.
+
+  The scan guards against a secret committed by mistake. It does not stop an agent, or something an agent runs, that
+  sets out to get a secret past it. Agents work as you: they can write to the clone the push is made from, its hooks and
+  git settings included, and one with an open shell can push by itself. Against that, use a
+  [permission mode](#harnesses) that asks before the agent runs a command, or run the agents on a machine or under a
+  login that holds nothing they must not send.
 - For `--quality-gate local`: a project on a Linux x86_64 machine, with git 2.34+, curl, tar, setsid, ps, sha256sum
   (or shasum), gitleaks, and the test commands and linters the project's `gate.toml` runs, all on `PATH`
   ([the local gate](quality-gate.md#the-local-gate)).
@@ -263,9 +269,9 @@ spec or ticket needs you (it or its blockers cannot be read, its blockers form a
    decision from you, it writes `BLOCKED: <question>` instead, and the run notifies you and waits for your answer
    in its pane ([When the orchestrator needs you](design.md#when-the-orchestrator-needs-you)).
 4. **Quality gate**, with `--quality-gate local`. The gate checks a snapshot of the working tree on the project's
-   machine, with nothing pushed; it never checks a snapshot that holds a secret. If the gate fails, the Builder
-   fixes its findings, up to `--max-quality-rounds` times; then the Reviewer gets the change either way and is told
-   whether the gate passed. See [quality gate](quality-gate.md).
+   machine, with nothing pushed; it does not check a snapshot in which gitleaks finds a secret. If the gate fails, the
+   Builder fixes its findings, up to `--max-quality-rounds` times; then the Reviewer gets the change either way and is
+   told whether the gate passed. See [quality gate](quality-gate.md).
 5. **Reviewer.** A fresh session checks the change against the spec and writes `review-N.md`, which starts with
    `VERDICT: APPROVE` or `VERDICT: CHANGES_REQUESTED`; requested changes go back to the Builder.
 6. **Pull request.** The run commits the change as one commit, merges in the base branch if it moved on, and opens
