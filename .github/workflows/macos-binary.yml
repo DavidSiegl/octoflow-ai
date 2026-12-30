@@ -73,7 +73,7 @@ jobs:
 
       # For build-binary.sh's third-party licenses, at the version ci/install-tools.sh pins for Jenkins. Only the
       # .dmg uploads them, inside the app: the release has Jenkins's copy of the file, which is the same.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-about@0.9.3
 
